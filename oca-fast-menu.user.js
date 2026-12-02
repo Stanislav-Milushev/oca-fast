@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.6.2)
+// @name         OCA Fast Menu
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
 // @version      0.6.5
 // @description  Makes the HPE OCA configuration menu faster: targeted menu updates instead of full reloads, fewer layout recalculations, faster dropdowns and section toggles. Runs locally in your browser.
