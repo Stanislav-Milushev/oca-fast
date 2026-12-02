@@ -14,8 +14,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
 // @connect raw.githubusercontent.com 
-// @updateURL https://raw.githubusercontent.com/DEINNAME/oca-fast/main/oca-fast-menu.user.js 
-// @downloadURL https://raw.githubusercontent.com/DEINNAME/oca-fast/main/oca-fast-menu.user.js
+// @updateURL https://raw.githubusercontent.com/Stanislav-Milushev/oca-fast/main/oca-fast-menu.user.js 
+// @downloadURL https://raw.githubusercontent.com/Stanislav-Milushev/oca-fast/main/oca-fast-menu.user.js
 // ==/UserScript==
 
 /*
