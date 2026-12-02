@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.6.2)
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
-// @version      0.6.2
+// @version      0.6.3
 // @description  OCA-Menü (menu_widget.js + menu_utils.js): Leerlauf-Filter, gezielte Updates, R1 (nur betroffene Auswahl über menu_widget_choice), R2/R3, D1/D2, C1–C5, Watchdog, Leistungswächter, vollständiges Protokoll (Schritte, langsame Aktionen, Long Tasks, Fehler). Läuft mit altem und neuem OCA-Stand. Alles lokal.
 // @match        https://ngc-pro-oca-internal.its.hpecorp.net/oca/*
 // @run-at       document-start
