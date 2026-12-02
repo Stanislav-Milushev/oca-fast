@@ -19,6 +19,20 @@
 // ==/UserScript==
 
 /*
+ * CHANGELOG 0.6.3 – Server-Seite messen und entlasten (keine neuen Berechtigungen im Kopf)
+ *  NEW  Netzwerk-Messung (immer an, nur Messung): jede XHR-/fetch-Anfrage der Seite mit Methode (method_name-
+ *       Header, JSON-/Form-Parameter oder op=), Dauer, Antwortgröße, Status, gleichzeitig offenen Anfragen,
+ *       synchron ja/nein und Protokoll (HTTP/1.1, h2, h3). Anfragen bis 1,5 s nach einer Eingabe zählen als
+ *       Klick-Anfrage. Jedes Update-Ereignis bekommt die letzte Klick-Anfrage (Serverzeit) dazu.
+ *       Synchrone Anfragen (Browser eingefroren) ab 200 ms als Ereignis "sync-xhr".
+ *  NEW  T1 (Standard aus) Kurzzeit-Cache für Lesedaten: get_lead_time / get_showleadtime / get_catalog_data,
+ *       gleiche Anfrage innerhalb von 10 Minuten -> Antwort aus dem Cache (Kopie), kein Server-Aufruf.
+ *  NEW  O1 (Standard aus) Sofort-Rückmeldung: die angeklickte Position wird bis zur Server-Antwort als
+ *       „wird gespeichert“ markiert (max. 15 s). Werte werden nicht verändert.
+ *  NEW  Q1 (Standard aus, wirkt nur bei HTTP/1.1) Hintergrund-Abfragen (Lieferzeit, Katalog, Upsell,
+ *       Telemetrie) starten erst, wenn keine Klick-Anfrage mehr läuft (max. 3 s).
+ *  NEW  Befundbericht: Server-Methoden nach Gesamtzeit inkl. synchroner Anfragen.
+ *
  * CHANGELOG 0.6.2
  *  NEW  Zentrale Updates über einen Webserver: @updateURL/@downloadURL (Tampermonkey-Autoupdate) plus eigene
  *       Prüfung alle 12 Stunden (2x täglich) und Knopf „Nach Updates suchen“ im Panel/Tampermonkey-Menü.
@@ -220,7 +234,7 @@
   'use strict';
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-  const VERSION = '0.6.2';
+  const VERSION = '0.6.3';
   const K = { mode: 'ocafast4.mode', opts: 'ocafast4.opts', log: 'ocafast4.log', ui: 'ocafast4.ui', learn: 'ocafast4.learn', ver: 'ocafast5.ver', optsPrev: 'ocafast4.optsPrev', mcache: 'ocafast4.mcache' };
   const MODES = { off: 'Aus (Original)', shadow: 'Schatten (nur messen)', compare: 'Vergleich (Test)', on: 'Aktiv' };
   const now = () => W.performance.now();
@@ -241,8 +255,8 @@
   }
   const modeAtLoad = mode;
   const PROFILE_03 = { fast: true, fx: true, vis: true, d1: true, liText: false, c5: false, d2: false, contain: false, r1: false, r2: false, r3: false,
-    c6: false, c7: false, c8: false, c9: false, d3: false, c10: false, l1: false, s1: false, r4: false, k1: false, r5: false, n1: false, a1: false, p1: false, j1: false, j2: false, i1: false, b1: false, b2: false, b3: false };
-  const NEW_043 = { c6: true, c8: true, d3: true, c5: true, c9: false, c10: true, l1: true, s1: true, d2: true, r1: true, r4: false, c12: true, z1: true, c13: true, z2: true, r5: true, n1: true, a1: false, p1: false, j1: true, j2: true, i1: true, b1: false, b2: false, b3: true };
+    c6: false, c7: false, c8: false, c9: false, d3: false, c10: false, l1: false, s1: false, r4: false, k1: false, r5: false, n1: false, a1: false, p1: false, j1: false, j2: false, i1: false, b1: false, b2: false, b3: false, t1: false, o1: false, q1: false };
+  const NEW_043 = { c6: true, c8: true, d3: true, c5: true, c9: false, c10: true, l1: true, s1: true, d2: true, r1: true, r4: false, c12: true, z1: true, c13: true, z2: true, r5: true, n1: true, a1: false, p1: false, j1: true, j2: true, i1: true, b1: false, b2: false, b3: true, t1: false, o1: false, q1: false };
   const RETIRED = ['liText', 'c7', 'r2', 'r3'];   // in 0.5 entfernt (ersetzt durch C10 bzw. wirkungslos)
   const SAFE_KEYS = ['fast', 'fx', 'vis', 'd1', 'c6', 'c8', 'c10', 's1', 'p1', 'a1', 'b3'];
   const opts = Object.assign({}, PROFILE_03, NEW_043, GM_getValue(K.opts, {}));
@@ -294,7 +308,7 @@
       c10Runs: 0, c10Lis: 0, c10ReadMs: 0, c12Hit: 0, c12Miss: 0, c12Skipped: 0, z1Deferred: 0, z1Flushed: 0, z1Ms: 0, c13Fast: 0, z2Fast: 0, r1MapFallback: 0, r5: 0, r5Fallback: 0, r5Reasons: {}, r5Ms: [], r5Fields: 0, n1Merged: 0, layoutProf: {}, profMs: 0, a1Collapsed: 0, cbLate: {}, l1Skipped: {}, l1Restored: 0, l1Ran: {}, s1Skipped: 0, s1Ran: 0,
       r4Capable: 0, r4Reasons: {}, r4: 0, r4Fallback: 0, r4Ms: [], r4PaintMs: [], loaf: 0, server: {},
       srvCalls: [], clicks: {}, k1Deferred: 0, priceExtVisible: null,
-      b3Runs: 0, b3Dropped: 0, b3Ms: 0, j1Fast: 0, j1Real: 0, j1Blocked: 0, j1Keys: 0, j2Fast: 0, j2Real: 0, i1Deferred: 0, i1MaxWait: 0, b1Deferred: 0, b2: false, inputs: [], inputAgg: {},
+      net: {}, netCalls: [], netSync: 0, netSyncMs: 0, netProto: {}, t1Hit: 0, t1Store: 0, o1Marked: 0, q1Deferred: 0, q1MaxWait: 0, b3Runs: 0, b3Dropped: 0, b3Ms: 0, j1Fast: 0, j1Real: 0, j1Blocked: 0, j1Keys: 0, j2Fast: 0, j2Real: 0, i1Deferred: 0, i1MaxWait: 0, b1Deferred: 0, b2: false, inputs: [], inputAgg: {},
   });
   const stats = Object.assign(freshStats(), (S && S.stats) || {});
   const events = (S && S.events) || [];
@@ -335,6 +349,7 @@
     try {
       ['reloadMs', 'fastMs', 'fastPaintMs', 'r1Ms', 'r1PaintMs', 'shadowCapableReloadMs', 'cmpFastMs', 'cmpReloadMs'].forEach((k) => { if (stats[k].length > 500) stats[k] = stats[k].slice(-500); });
       if (stats.srvCalls.length > 300) stats.srvCalls = stats.srvCalls.slice(-300);
+      if (stats.netCalls.length > 300) stats.netCalls = stats.netCalls.slice(-300);
       [stats.reloadByOpts, stats.reloadPaintByOpts, stats.updatePaintByOpts].forEach((m) => Object.keys(m).forEach((k) => { if (m[k].length > 300) m[k] = m[k].slice(-300); }));
       while (events.length > EVENT_CAP) { events.shift(); stats.evDropped++; }
       GM_setValue(K.log, snapshot());
@@ -346,7 +361,7 @@
     if (saveTimer) return;
     saveTimer = ST(() => { saveTimer = null; RIC(() => flushNow(), { timeout: 2000 }); }, 2000);
   }
-  const OPT_LABEL = { fast: 'F', fx: 'C1', liText: 'C2', vis: 'C3', contain: 'C4', c5: 'C5', c6: 'C6', c7: 'C7', c8: 'C8', c9: 'C9', c10: 'C10', c12: 'C12', c13: 'C13', z1: 'Z1', z2: 'Z2', r5: 'R5', n1: 'N1', a1: 'A1', p1: 'P1', j1: 'J1', j2: 'J2', i1: 'I1', b1: 'B1', b2: 'B2', b3: 'B3', d1: 'D1', d2: 'D2', d3: 'D3', l1: 'L1', s1: 'S1', r1: 'R1', r2: 'R2', r3: 'R3', r4: 'R4', k1: 'K1' };
+  const OPT_LABEL = { fast: 'F', fx: 'C1', liText: 'C2', vis: 'C3', contain: 'C4', c5: 'C5', c6: 'C6', c7: 'C7', c8: 'C8', c9: 'C9', c10: 'C10', c12: 'C12', c13: 'C13', z1: 'Z1', z2: 'Z2', r5: 'R5', n1: 'N1', a1: 'A1', p1: 'P1', j1: 'J1', j2: 'J2', i1: 'I1', b1: 'B1', b2: 'B2', b3: 'B3', t1: 'T1', o1: 'O1', q1: 'Q1', d1: 'D1', d2: 'D2', d3: 'D3', l1: 'L1', s1: 'S1', r1: 'R1', r2: 'R2', r3: 'R3', r4: 'R4', k1: 'K1' };
   let keyCache = null;
   function invalidateKey() { keyCache = null; }
   const optsKey = () => keyCache || (keyCache = (mode === 'on'
@@ -571,6 +586,7 @@
     setAvail('a1', have.showHideSection === 'local', 'showHideSection nicht lokal');
     setAvail('z2', true, '');
     ['j1', 'j2', 'i1', 'b1', 'b2'].forEach((k) => setAvail(k, true, ''));
+    ['t1', 'o1', 'q1'].forEach((k) => setAvail(k, true, ''));
     setAvail('b3', p9Done > 0, 'Toggle-Handler (wrapFnWithBlock) nicht gefunden');
     setAvail('l1', ['loadTAA', 'loadCost', 'loadPrice', 'loadleadtime', 'loadCarbonFootprint'].some((n) => have[n] === 'local'), 'Loader nicht lokal');
     setAvail('s1', have.searchAdHoc === 'local', 'searchAdHoc nicht lokal');
@@ -1488,6 +1504,12 @@
     }
   } catch (e) { /* ignore */ }
   // Serverzeit je Methode (getServerData)
+  const T1_METHODS = /^(get_lead_time|get_showleadtime|get_catalog_data)$/;
+  const T1_TTL = 10 * 60 * 1000;
+  const t1Cache = new Map();
+  const Q1_BG = /^(get_lead_time|get_showleadtime|get_catalog_data|upsellStateCheck|log_kibana|get_in_app_status_data)$/;
+  const q1Pass = new WeakSet();
+  let gsdMethod = null;
   function wrapServer() {
     try {
       const g = W.getServerData;
@@ -1498,6 +1520,42 @@
       const n1Pass = new WeakSet();
       const w = function (params, cb) {
         const m = (params && params.method) || '?';
+        // T1: Lesedaten aus dem Kurzzeit-Cache
+        if (menuReady && act('t1') && typeof cb === 'function' && T1_METHODS.test(m)) {
+          let key = null; try { key = m + '|' + JSON.stringify(params); } catch (e) { key = null; }
+          const hit = key && t1Cache.get(key);
+          if (hit && now() - hit.t < T1_TTL) {
+            stats.t1Hit++;
+            const self = this; let data; try { data = JSON.parse(hit.json); } catch (e) { data = null; }
+            const D = W.jQuery && W.jQuery.Deferred ? W.jQuery.Deferred() : null;
+            if (data != null) {
+              ST(() => { try { cb.call(self, data); } catch (e) { /* wie Original */ } if (D) D.resolve(data); }, 0);
+              return D ? D.promise() : undefined;
+            }
+          }
+          if (key) {
+            const ocb = cb;
+            cb = function (data) {
+              try { if (data && typeof data === 'object' && !data.error && !data.errors) { const json = JSON.stringify(data); if (json.length < 2e6) { t1Cache.set(key, { t: now(), json }); stats.t1Store++; while (t1Cache.size > 200) t1Cache.delete(t1Cache.keys().next().value); } } } catch (e) { /* ignore */ }
+              return ocb.apply(this, arguments);
+            };
+            arguments[1] = cb;
+          }
+        }
+        // Q1: Hintergrund-Abfrage zurückstellen, solange eine Klick-Anfrage läuft (nur HTTP/1.1)
+        if (menuReady && act('q1') && Q1_BG.test(m) && netClickInflight() && netIsH1() && !q1Pass.has(params)) {
+          stats.q1Deferred++;
+          const self = this, a0 = Array.prototype.slice.call(arguments), t0q = now();
+          const D = W.jQuery && W.jQuery.Deferred ? W.jQuery.Deferred() : null;
+          const go = () => {
+            if (netClickInflight() && now() - t0q < 3000) { NATIVE.setTimeout.call(W, go, 100); return; }
+            stats.q1MaxWait = Math.max(stats.q1MaxWait, r1(now() - t0q));
+            q1Pass.add(params);
+            try { const r = w.apply(self, a0); if (D) { if (r && typeof r.then === 'function') r.then(D.resolve, D.reject); else D.resolve(r); } } catch (e) { if (D) D.reject(e); }
+          };
+          NATIVE.setTimeout.call(W, go, 100);
+          return D ? D.promise() : undefined;
+        }
         let n1Key = null;
         if (menuReady && act('n1') && typeof cb === 'function' && N1_READ.test(m) && !n1Pass.has(params) && !(arguments[2] && Object.values(arguments[2]).some((v) => typeof v === 'function'))) {
           try { n1Key = m + '|' + JSON.stringify(params); } catch (e) { n1Key = null; }
@@ -1566,7 +1624,9 @@
             }
           }
         };
-        const ret = g.apply(this, args);
+        gsdMethod = m;
+        let ret;
+        try { ret = g.apply(this, args); } finally { gsdMethod = null; }
         if (n1Key && typeof n1Key === 'object') n1Key.ret = ret;
         return ret;
       };
@@ -1896,7 +1956,9 @@
     d2.saved = null;
     (stats.updatePaintByOpts[c.opts] = stats.updatePaintByOpts[c.opts] || []).push(c.untilPaintMs);
     const top = Object.entries(c.steps).sort((a, b) => b[1] - a[1]).slice(0, 16);
-    const ev = { decision: 'update', kind: c.kind || '(ohne Änderungen)', untilPaintMs: c.untilPaintMs, steps: Object.fromEntries(top), d2: c.d2 || null, size: c.size || null, server: c.server || null, cb: c.cb || null, leaks: null, opts: c.opts };
+    const lcn = lastClickNet && now() - lastClickNet.end < 3000 && lastClickNet.end <= c.t0 + 50 ? lastClickNet : null;
+    if (act('o1')) o1Clear();
+    const ev = { decision: 'update', clickRequest: lcn ? { method: lcn.m, serverMs: lcn.ms, bytes: lcn.bytes } : null, kind: c.kind || '(ohne Änderungen)', untilPaintMs: c.untilPaintMs, steps: Object.fromEntries(top), d2: c.d2 || null, size: c.size || null, server: c.server || null, cb: c.cb || null, leaks: null, opts: c.opts };
     if (c.prof) ev.layout = profTop(c.prof, 8);
     logEvent(ev);
     lastUpd = { ev, t1: now() };
@@ -2499,11 +2561,18 @@
       ['showHideAdHoc scrollt nach Updates animiert (scrollToVisible)', 'if(noAnimate===undefined)scrollToVisible(', st('scrollToVisible'), 'Nur bei Benutzeraktion scrollen'],
       ['Server sendet überwiegend unveränderte Felder', '–', (noop + real) ? Math.round(noop / (noop + real) * 100) + ' % Leerlauf (' + noop + ' von ' + (noop + real) + ' Feldern)' : 'nicht gemessen', 'Server-seitig nur echte Änderungen senden'],
     ];
+    const NV = Object.entries(stats.net).sort((a, b) => b[1].total - a[1].total).slice(0, 15);
     const L = ['# OCA Menü – Befundbericht (OCA Fast ' + VERSION + ')', '',
       '- Erstellt: ' + new Date().toISOString(), '- OCA-Code: menu_widget ' + (mwHash || '–') + ', menu_utils ' + (muHash || '–'),
       '- Messbasis: ' + stats.updates + ' Updates, ' + stats.slowCalls + ' langsame Aktionen, ' + stats.longTasks + ' Long Tasks', '',
       '| # | Befund | Fundstelle im aktuellen Code | Messwert | Vorschlag |', '|---:|---|---|---|---|'];
     F.forEach((f, i) => L.push('| ' + (i + 1) + ' | ' + f[0] + ' | ' + (f[1] === '–' ? '–' : (has(f[1]) || 'nicht gefunden')) + ' | ' + f[2] + ' | ' + f[3] + ' |'));
+    if (NV.length) {
+      L.push('', '## Server-Anfragen (Browser-Sicht)', '', 'Protokoll: ' + (Object.entries(stats.netProto).map(([k, v]) => k + ' ' + v).join(', ') || 'unbekannt') +
+        ' · synchrone Anfragen: ' + stats.netSync + ' (Σ ' + Math.round(stats.netSyncMs) + ' ms, Browser in dieser Zeit eingefroren)', '',
+        '| Methode | Anzahl | davon nach Klick | davon synchron | Σ s | Ø ms | max ms | Ø KB |', '|---|---:|---:|---:|---:|---:|---:|---:|');
+      NV.forEach(([k, a]) => L.push('| ' + k.replace(/\|/g, '/') + ' | ' + a.n + ' | ' + a.click + ' | ' + a.sync + ' | ' + Math.round(a.total / 100) / 10 + ' | ' + Math.round(a.total / a.n) + ' | ' + Math.round(a.max) + ' | ' + Math.round(a.bytes / a.n / 1024) + ' |'));
+    }
     L.push('', 'Messwerte stammen aus dem Add-on-Protokoll dieses Browsers (inkl. Add-on-Optimierungen, sofern aktiv). Keine Konfigurationsdaten enthalten.');
     return L.join('\n');
   }
@@ -2873,6 +2942,7 @@
       ['d2', 'D2 Ad-Hoc nur bei Änderung (braucht D1)'], ['r1', 'R1 Auswahl einzeln neu aufbauen']]],
     ['Experimentell (Watchdog schaltet ab)', [['r4', 'R4 Strukturänderung ohne Komplett-Reload'], ['contain', 'C4 Containment Positionstabellen'],
       ['c9', 'C9 Kein Auto-Scroll zum Ad-Hoc (ändert Verhalten)'], ['k1', 'K1 Telemetrie (log_kibana) in Leerlaufzeit'],
+      ['t1', 'T1 Kurzzeit-Cache Lieferzeit/Katalog (10 min)'], ['o1', 'O1 Angeklickte Position bis zur Antwort markieren'], ['q1', 'Q1 Hintergrund-Abfragen hinter Klicks (nur HTTP/1.1)'],
       ['b1', 'B1 Whatfix drosseln (Hilfe-Einblendungen später, F5)'], ['b2', 'B2 New-Relic-Timer-Hülle umgehen (F5)']]],
   ];
   let ui = null;
@@ -3071,6 +3141,21 @@
     if (stats.loaf) rows.push(['Long Animation Frames (> 1 s)', stats.loaf]);
     if (stats.priceExtVisible !== null) rows.push(['Extended/Delta-Preis sichtbar', stats.priceExtVisible ? 'ja (Preis lädt bei Auswahländerung)' : 'nein']);
     if (stats.k1Deferred) rows.push(['K1 Telemetrie verschoben', stats.k1Deferred]);
+    {
+      const nv = Object.entries(stats.net);
+      if (nv.length) {
+        const clicks = stats.netCalls.filter((x) => x.click && x.ms != null);
+        const top = nv.sort((a, b) => b[1].total - a[1].total)[0];
+        if (clicks.length) rows.push(['Klick-Anfragen Server Ø / max', avg(clicks.map((x) => x.ms)) + ' / ' + Math.round(Math.max(...clicks.map((x) => x.ms))) + ' ms (' + clicks.length + ')']);
+        rows.push(['Server gesamt (Top-Methode)', top[0].slice(0, 40) + ': ' + top[1].n + '×, Σ ' + Math.round(top[1].total / 1000) + ' s']);
+        if (stats.netSync) rows.push(['Synchrone Anfragen (Browser eingefroren)', stats.netSync + '×, Σ ' + Math.round(stats.netSyncMs) + ' ms']);
+        const pr = Object.entries(stats.netProto).map(([k, v]) => k + ' ' + v).join(', ');
+        if (pr) rows.push(['Protokoll', pr]);
+      }
+    }
+    if (stats.t1Hit || stats.t1Store) rows.push(['T1 aus Cache / gespeichert', stats.t1Hit + ' / ' + stats.t1Store]);
+    if (stats.o1Marked) rows.push(['O1 Positionen markiert', stats.o1Marked]);
+    if (stats.q1Deferred) rows.push(['Q1 zurückgestellt (max. Wartezeit)', stats.q1Deferred + ' (' + Math.round(stats.q1MaxWait) + ' ms)']);
     if (stats.b3Runs || stats.b3Dropped) rows.push(['B3 Toggles direkt / verworfene Doppelklicks / Zeit', stats.b3Runs + ' / ' + stats.b3Dropped + ' / ' + Math.round(stats.b3Ms) + ' ms']);
     if (stats.j1Fast || stats.j1Real) rows.push(['J1 gelernt / echt (Signaturen, gesperrt)', stats.j1Fast + ' / ' + stats.j1Real + ' (' + j1.size + ', ' + stats.j1Blocked + ')']);
     if (stats.j2Fast || stats.j2Real) rows.push(['J2 Dropdown schnell / echt', stats.j2Fast + ' / ' + stats.j2Real]);
@@ -3159,7 +3244,7 @@
   // ---------------------------------------------------------------------------
   let lastInput = -1e9;
   const markInput = () => { lastInput = now(); };
-  ['pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart'].forEach((t) => W.addEventListener(t, markInput, { capture: true, passive: true }));
+  ['pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart', 'change'].forEach((t) => W.addEventListener(t, markInput, { capture: true, passive: true }));
   const inputActive = (ms) => now() - lastInput < ms;
 
   // J1: gelernter Wert für jQuery.css(el, "display")
@@ -3313,6 +3398,128 @@
       }).observe({ type: 'event', durationThreshold: 104, buffered: false });
     }
   } catch (e) { /* ignore */ }
+
+  // ---------------------------------------------------------------------------
+  // 16. Netzwerk-Messung (XHR/fetch), O1 Sofort-Rückmeldung
+  // ---------------------------------------------------------------------------
+  let netInflight = 0, netClickOpen = 0;
+  const netClickInflight = () => netClickOpen > 0;
+  const netIsH1 = () => { const p = stats.netProto; const h1 = p['http/1.1'] || 0, other = Object.keys(p).filter((k) => k !== 'http/1.1').reduce((a, k) => a + p[k], 0); return h1 > 0 && h1 >= other; };
+  let lastClickNet = null;
+  function netMethodOf(url, body, hdr) {
+    if (hdr) return hdr;
+    try {
+      if (typeof body === 'string' && body) {
+        const b = body.trim();
+        if (b[0] === '{') { const j = JSON.parse(b); const v = j.method_name || j.method || (j.params && j.params.method); if (v) return String(v); }
+        const m = b.match(/(?:^|&)(?:method_name|method)=([^&]+)/); if (m) return decodeURIComponent(m[1]).slice(0, 60);
+      } else if (body && typeof body.get === 'function') { const v = body.get('method_name') || body.get('method'); if (v) return String(v); }
+    } catch (e) { /* ignore */ }
+    try {
+      const u = new URL(url, W.location.href);
+      const q = u.searchParams.get('method_name') || u.searchParams.get('method');
+      const op = u.searchParams.get('op');
+      if (q) return q + (op ? ' (' + op + ')' : '');
+      if (op) return 'op=' + op;
+      return u.pathname.split('/').filter(Boolean).slice(-2).join('/') || u.pathname;
+    } catch (e) { return '?'; }
+  }
+  function netRecord(rec) {
+    if (mode === 'off') return;
+    const a = stats.net[rec.m] || (stats.net[rec.m] = { n: 0, total: 0, max: 0, bytes: 0, sync: 0, click: 0 });
+    a.n++; a.total = r1(a.total + rec.ms); if (rec.ms > a.max) a.max = r1(rec.ms); a.bytes += rec.bytes || 0;
+    if (rec.sync) { a.sync++; stats.netSync++; stats.netSyncMs = r1(stats.netSyncMs + rec.ms); }
+    if (rec.click) { a.click++; lastClickNet = { m: rec.m, ms: rec.ms, bytes: rec.bytes, end: now() }; }
+    stats.netCalls.push(rec);
+    if (rec.sync && rec.ms >= 200) logEvent({ decision: 'sync-xhr', method: rec.m, ms: rec.ms, bytes: rec.bytes });
+    if (rec.url) RIC(() => {
+      try {
+        const es = W.performance.getEntriesByName(rec.url);
+        const e = es && es[es.length - 1];
+        if (e && e.nextHopProtocol) { rec.proto = e.nextHopProtocol; inc(stats.netProto, e.nextHopProtocol); }
+      } catch (e) { /* ignore */ }
+      delete rec.url;
+    }, { timeout: 5000 });
+    persist();
+  }
+  // O1: angeklickte Position markieren, bis die Antwort da ist
+  let o1Row = null, o1Timer = null, o1Css = false;
+  function o1Mark(row) {
+    if (!act('o1') || !row) return;
+    if (!o1Css) {
+      o1Css = true;
+      const st = W.document.createElement('style');
+      st.textContent = 'tr.ocafast-pending > td{opacity:.6;transition:opacity .15s}tr.ocafast-pending > td:first-child{box-shadow:inset 3px 0 0 #01a982}';
+      (W.document.head || W.document.documentElement).appendChild(st);
+    }
+    o1Clear();
+    o1Row = row; row.classList.add('ocafast-pending'); stats.o1Marked++;
+    o1Timer = NATIVE.setTimeout.call(W, o1Clear, 15000);
+  }
+  function o1Clear() { if (o1Timer) { NATIVE.clearTimeout.call(W, o1Timer); o1Timer = null; } if (o1Row) { o1Row.classList.remove('ocafast-pending'); o1Row = null; } }
+  ['change', 'click'].forEach((t) => W.addEventListener(t, (e) => {
+    try {
+      if (!act('o1') || !e.target || !e.target.closest) return;
+      const row = e.target.closest('#extended_overview_menu tr.item_tr');
+      if (row && (t === 'change' || e.target.closest('input, select, button, a, .item_qty, [class*="qty"]'))) o1Mark(row);
+    } catch (ex) { /* ignore */ }
+  }, true));
+  (function hookNet() {
+    try {
+      const XP = W.XMLHttpRequest && W.XMLHttpRequest.prototype;
+      if (XP && !XP.__ocaNet) {
+        XP.__ocaNet = true;
+        const oOpen = XP.open, oSend = XP.send, oHdr = XP.setRequestHeader;
+        XP.open = function (method, url, async) { try { this.__ocaN = { url: String(url), sync: async === false, hdr: null, verb: method }; } catch (e) { /* ignore */ } return oOpen.apply(this, arguments); };
+        XP.setRequestHeader = function (k, v) { try { if (this.__ocaN && /^method_?name$/i.test(k)) this.__ocaN.hdr = String(v); } catch (e) { /* ignore */ } return oHdr.apply(this, arguments); };
+        XP.send = function (body) {
+          const n = this.__ocaN;
+          if (n && mode !== 'off') {
+            const t0 = now(), click = !gsdMethod && inputActive(1500);
+            const m = gsdMethod || netMethodOf(n.url, body, n.hdr);
+            const rec = { m, at: new Date().toISOString().slice(11, 23), sync: n.sync, click, inflight: netInflight, url: (() => { try { return new URL(n.url, W.location.href).href; } catch (e) { return null; } })() };
+            netInflight++; if (click) netClickOpen++;
+            let done = false;
+            const fin = () => {
+              if (done) return; done = true;
+              netInflight = Math.max(0, netInflight - 1); if (click) netClickOpen = Math.max(0, netClickOpen - 1);
+              rec.ms = r1(now() - t0); rec.status = this.status;
+              try { const cl = this.getResponseHeader('content-length'); rec.bytes = cl ? +cl : (typeof this.responseText === 'string' && (this.responseType === '' || this.responseType === 'text') ? this.responseText.length : 0); } catch (e) { rec.bytes = 0; }
+              if (click && act('o1') && !gsdMethod) NATIVE.setTimeout.call(W, o1Clear, 0);
+              netRecord(rec);
+            };
+            try { this.addEventListener('loadend', fin); } catch (e) { /* ignore */ }
+            try { return oSend.apply(this, arguments); } finally { if (n.sync) fin(); }
+          }
+          return oSend.apply(this, arguments);
+        };
+      }
+      const of = W.fetch;
+      if (typeof of === 'function' && !of.__ocaNet) {
+        const wf = function (input, init) {
+          if (mode === 'off') return of.apply(this, arguments);
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          let hdr = null;
+          try { const h = init && init.headers; if (h) hdr = typeof h.get === 'function' ? h.get('method_name') : (h.method_name || h['method-name'] || null); } catch (e) { /* ignore */ }
+          const t0 = now(), click = !gsdMethod && inputActive(1500);
+          const rec = { m: gsdMethod || netMethodOf(url, init && init.body, hdr), at: new Date().toISOString().slice(11, 23), sync: false, click, inflight: netInflight, fetch: true,
+            url: (() => { try { return new URL(url, W.location.href).href; } catch (e) { return null; } })() };
+          netInflight++; if (click) netClickOpen++;
+          const fin = (resp) => {
+            netInflight = Math.max(0, netInflight - 1); if (click) netClickOpen = Math.max(0, netClickOpen - 1);
+            rec.ms = r1(now() - t0); rec.status = resp ? resp.status : 0;
+            try { rec.bytes = resp ? +(resp.headers.get('content-length') || 0) : 0; } catch (e) { rec.bytes = 0; }
+            netRecord(rec);
+          };
+          const p = of.apply(this, arguments);
+          p.then(fin, () => fin(null));
+          return p;
+        };
+        wf.__ocaNet = true;
+        W.fetch = wf;
+      }
+    } catch (e) { /* Messung ist optional */ }
+  })();
 
   // Ein gemeinsamer Start-Timer: hängt alles ein, sobald es da ist, und beendet sich dann (max. 60 s)
   const boot = { srv: false, z2: false, fx: false, jq: !profJq, j1: false, j2: false, tm: false };
