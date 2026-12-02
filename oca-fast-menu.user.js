@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.6.2)
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
-// @version      0.6.4
-// @description  OCA-Menü (menu_widget.js + menu_utils.js): Leerlauf-Filter, gezielte Updates, R1 (nur betroffene Auswahl über menu_widget_choice), R2/R3, D1/D2, C1–C5, Watchdog, Leistungswächter, vollständiges Protokoll (Schritte, langsame Aktionen, Long Tasks, Fehler). Läuft mit altem und neuem OCA-Stand. Alles lokal.
+// @version      0.6.5
+// @description  Makes the HPE OCA configuration menu faster: targeted menu updates instead of full reloads, fewer layout recalculations, faster dropdowns and section toggles. Runs locally in your browser.
 // @match        https://ngc-pro-oca-internal.its.hpecorp.net/oca/*
 // @run-at       document-start
 // @noframes
@@ -19,6 +19,12 @@
 // ==/UserScript==
 
 /*
+ * CHANGELOG 0.6.5 – English, user-friendly panel (for rollout)
+ *  CHG  Panel and Tampermonkey menu in English. Panel starts collapsed; red "Update" badge in the title bar.
+ *  CHG  Update box at the top of the panel (status, "Install update", "Check for updates").
+ *  CHG  Simple view: status, mode, recommended settings, logo. Switches under "Advanced settings",
+ *       statistics and log/report export under "Diagnostics & feedback" (statistics only computed when open).
+ *
  * CHANGELOG 0.6.4 (Grundlage: Log/Befundbericht 02.12. 12:42)
  *  FIX  R5: Komplett-Ersatz mit geänderten Positions-/Auswahlfeldern außerhalb der Update-Spezifikation
  *       (z. B. items[].attributes) wurde abgelehnt -> Reload 5,5–7,3 s. Jetzt werden diese Felder direkt
@@ -246,9 +252,9 @@
   'use strict';
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-  const VERSION = '0.6.4';
+  const VERSION = '0.6.5';
   const K = { mode: 'ocafast4.mode', opts: 'ocafast4.opts', log: 'ocafast4.log', ui: 'ocafast4.ui', learn: 'ocafast4.learn', ver: 'ocafast5.ver', optsPrev: 'ocafast4.optsPrev', mcache: 'ocafast4.mcache' };
-  const MODES = { off: 'Aus (Original)', shadow: 'Schatten (nur messen)', compare: 'Vergleich (Test)', on: 'Aktiv' };
+  const MODES = { off: 'Off (original OCA)', shadow: 'Measure only', compare: 'Compare (test)', on: 'On' };
   const now = () => W.performance.now();
   const r1 = (n) => Math.round(n * 10) / 10;
   const NATIVE = { setTimeout: W.setTimeout, setInterval: W.setInterval, clearTimeout: W.clearTimeout, clearInterval: W.clearInterval, rAF: W.requestAnimationFrame };
@@ -262,7 +268,7 @@
   if (!MODES[mode]) mode = 'on';
   let migNote = null;
   if (!GM_getValue('ocafast5.mig061', false)) {               // 0.6.1: Standard "Aktiv"
-    if (mode === 'shadow') { mode = 'on'; GM_setValue(K.mode, 'on'); migNote = 'Modus war „Schatten (nur messen)“ – auf „Aktiv“ umgestellt.'; }
+    if (mode === 'shadow') { mode = 'on'; GM_setValue(K.mode, 'on'); migNote = 'Mode was “Measure only” – switched to “On”.'; }
     GM_setValue('ocafast5.mig061', true);
   }
   const modeAtLoad = mode;
@@ -617,7 +623,7 @@
       GM_setValue(K.optsPrev, Object.assign({}, opts));
       Object.assign(opts, PROFILE_03); GM_setValue(K.opts, opts); invalidateKey();
       logEvent({ decision: 'oca-version-changed', prev, now: curV });
-      panelNote = 'OCA-Code hat sich geändert – Profil „Wie 0.3“ aktiv. „Schalter zurück“ stellt die vorherigen wieder her.';
+      panelNote = 'OCA was updated – OCA Fast switched to the minimal (safe) profile. Use “Restore previous settings” under Advanced settings to go back.';
     }
     GM_setValue(K.ver, curV);
   }
@@ -1461,7 +1467,7 @@
     if (mode === 'on') Object.keys(opts).forEach((k) => { if (opts[k] && SAFE_KEYS.indexOf(k) < 0) { opts[k] = false; off.push(OPT_LABEL[k]); } });
     if (off.length) { GM_setValue(K.opts, opts); invalidateKey(); applyAll(); }
     logEvent({ decision: 'watchdog', action: name, ms: r1(ms), disabled: off });
-    panelNote = 'Watchdog: ' + name + ' brauchte ' + Math.round(ms / 1000) + ' s' + (off.length ? ' – abgeschaltet: ' + off.join(', ') : ' (nur sichere Schalter aktiv)');
+    panelNote = 'Safety switch: ' + name + ' took ' + Math.round(ms / 1000) + ' s' + (off.length ? ' – turned off: ' + off.join(', ') : ' (only safe switches active)');
     flushNow();
     refreshPanel(panelNote);
   }
@@ -1475,7 +1481,7 @@
     if (a(r1p) > a(rp)) {
       opts.r1 = false; GM_setValue(K.opts, opts); invalidateKey(); stats.guardOff++;
       logEvent({ decision: 'guard', disabled: ['R1'], r1AvgPaintMs: r1(a(r1p)), reloadAvgPaintMs: r1(a(rp)) });
-      panelNote = 'Leistungswächter: R1 war langsamer als Reload und wurde abgeschaltet.';
+      panelNote = 'Performance guard: R1 was slower than a full reload and was turned off.';
       refreshPanel(panelNote);
     }
   }
@@ -2877,14 +2883,14 @@
   function updSave() { const c = Object.assign({}, upd); delete c.checking; GM_setValue(UPD_KEY, c); }
   function checkUpdate(manual) {
     const u = updUrls();
-    if (!u.ok) { if (manual) refreshPanel('Keine Update-Adresse hinterlegt (@updateURL im Skriptkopf).'); return; }
+    if (!u.ok) { if (manual) refreshPanel('No update address configured.'); return; }
     if (upd.checking) return;
-    upd.checking = true; if (manual) refreshPanel('Suche nach Updates …');
+    upd.checking = true; if (manual) refreshPanel('Checking for updates …');
     const done = (latest, err) => {
       upd.checking = false; upd.lastCheck = Date.now(); upd.error = err || null; if (latest) upd.latest = latest; updSave();
       logEvent({ decision: 'update-check', manual: !!manual, latest: latest || null, error: err || null });
-      if (manual) refreshPanel(err ? 'Update-Prüfung fehlgeschlagen: ' + err : updAvailable() ? 'Neue Version ' + upd.latest + ' verfügbar.' : 'Du hast die aktuelle Version (' + VERSION + ').');
-      else if (updAvailable()) refreshPanel('Neue Version ' + upd.latest + ' verfügbar – „Update installieren“.');
+      if (manual) { panelNote = null; renderPanel(); }
+      else if (updAvailable()) refreshPanel();
       else refreshPanel();
     };
     try {
@@ -2894,16 +2900,16 @@
         onload: (r) => {
           if (r.status < 200 || r.status >= 300) return done(null, 'HTTP ' + r.status);
           const m = String(r.responseText || '').match(/^\/\/\s*@version\s+(\S+)/m);
-          done(m ? m[1] : null, m ? null : 'keine @version in meta.js');
+          done(m ? m[1] : null, m ? null : 'no version found');
         },
-        onerror: () => done(null, 'Server nicht erreichbar'),
-        ontimeout: () => done(null, 'Zeitüberschreitung'),
+        onerror: () => done(null, 'server not reachable'),
+        ontimeout: () => done(null, 'timeout'),
       });
     } catch (e) { done(null, String(e && e.message || e).slice(0, 80)); }
   }
   function installUpdate() {
     const u = updUrls();
-    if (!u.ok) { refreshPanel('Keine Update-Adresse hinterlegt.'); return; }
+    if (!u.ok) { refreshPanel('No update address configured.'); return; }
     const url = u.dl + (u.dl.indexOf('?') < 0 ? '?' : '&') + 'v=' + encodeURIComponent(upd.latest || Date.now());
     try { GM_openInTab(url, { active: true }); } catch (e) { W.open(url, '_blank'); }
   }
@@ -2912,7 +2918,7 @@
     ST(tick, 15000);                                       // nach dem Laden, damit der Start nicht leidet
     SI(tick, 30 * 60 * 1000);                              // alle 30 min prüfen, ob 12 h vorbei sind
   }
-  const fmtTime = (t) => (t ? new Date(t).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'nie');
+  const fmtTime = (t) => (t ? new Date(t).toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never');
 
   // ---------------------------------------------------------------------------
   // 11. Panel
@@ -2934,59 +2940,86 @@
       lastPatch, ua: navigator.userAgent, stats, learn, events };
   }
   const SWITCHES = [
-    ['Sicher', [['fast', 'Gezielte Updates ohne Reload'], ['fx', 'C1 jQuery-Animationen aus'], ['vis', 'C3 Sichtbarkeit ohne Stilberechnung'], ['d1', 'D1 Handler-Leck-Schutz'],
-      ['c6', 'C6 Pfeil ohne Animation'], ['c8', 'C8 resize bündeln'], ['c10', 'C10 Meldungen in drei Durchgängen'], ['c12', 'C12 Einklapp-Cache für Meldungen'], ['s1', 'S1 Ad-Hoc-Suche nur bei Bedarf']]],
-    ['Eingabe & Seite', [['j1', 'J1 jQuery ohne Stilberechnung (global, gelernt)'], ['j2', 'J2 Dropdowns ohne Layout-Prüfung'], ['i1', 'I1 Eingaben haben Vorrang vor Nacharbeiten'], ['b3', 'B3 Auf-/Zuklappen ohne Ladesperre'],
-      ['i2', 'I2 Nur die neueste Konfig-Info verarbeiten'], ['t4', 'T4 Templates zwischenspeichern (je OCA-Build)'], ['p2', 'P2 Timer-Profiler (Messung, F5)']]],
-    ['Empfohlen', [['r5', 'R5 Komplett-Ersatz in Änderungen umrechnen'], ['n1', 'N1 Gleiche Server-Anfragen zusammenführen'], ['p1', 'P1 Layout-Profiler (Messung, F5 nötig)'],
-      ['a1', 'A1 Abschnitte beim Öffnen eingeklappt'], ['z1', 'Z1 Zähler nach dem Bild aktualisieren'], ['z2', 'Z2 Zähler ohne Animation (kein Aufblinken)'], ['c13', 'C13 Abschnittsmeldungen ohne Stilberechnung'], ['d3', 'D3 Keine doppelte Arbeit vor dem Reload'], ['c5', 'C5 Gruppen-Sichtbarkeit ohne Stilberechnung'], ['l1', 'L1 Spalten-Cache (Preis, TAA, Lieferzeit …)'],
-      ['d2', 'D2 Ad-Hoc nur bei Änderung (braucht D1)'], ['r1', 'R1 Auswahl einzeln neu aufbauen']]],
-    ['Experimentell (Watchdog schaltet ab)', [['r4', 'R4 Strukturänderung ohne Komplett-Reload'], ['contain', 'C4 Containment Positionstabellen'],
-      ['c9', 'C9 Kein Auto-Scroll zum Ad-Hoc (ändert Verhalten)'], ['k1', 'K1 Telemetrie (log_kibana) in Leerlaufzeit'],
-      ['t1', 'T1 Kurzzeit-Cache Lieferzeit/Katalog (10 min)'], ['o1', 'O1 Angeklickte Position bis zur Antwort markieren'], ['q1', 'Q1 Hintergrund-Abfragen hinter Klicks (nur HTTP/1.1)'],
-      ['b1', 'B1 Whatfix drosseln (Hilfe-Einblendungen später, F5)'], ['b2', 'B2 New-Relic-Timer-Hülle umgehen (F5)']]],
+    ['Core speed-ups (safe)', [['fast', 'Targeted updates instead of full menu reload'], ['fx', 'Skip jQuery animations'], ['vis', 'Visibility checks without style recalculation'], ['d1', 'Prevent duplicate event handlers'],
+      ['c6', 'Expand/collapse arrows without animation'], ['c8', 'Bundle resize calls'], ['c10', 'Render messages in batches'], ['c12', 'Remember message layout'], ['s1', 'Skip ad-hoc search when unchanged']]],
+    ['Input & page responsiveness', [['j1', 'Faster jQuery show/hide (learned)'], ['j2', 'Faster dropdown handling'], ['i1', 'Clicks and typing take priority over background work'], ['b3', 'Expand/collapse sections without page lock'],
+      ['i2', 'Process only the latest config info'], ['t4', 'Cache HTML templates (per OCA release)'], ['p2', 'Timer profiler (diagnostics, reload page)']]],
+    ['Recommended', [['r5', 'Turn full config refreshes into small updates'], ['n1', 'Merge identical server requests'], ['p1', 'Layout profiler (diagnostics, reload page)'],
+      ['a1', 'Open configurations with sections collapsed'], ['z1', 'Update counters after paint'], ['z2', 'Counters without animation'], ['c13', 'Section messages without style recalculation'], ['d3', 'No duplicate work before a reload'], ['c5', 'Group visibility without style recalculation'], ['l1', 'Reuse price / TAA / lead-time columns'],
+      ['d2', 'Rebuild ad-hoc section only when changed'], ['r1', 'Rebuild only the affected choice']]],
+    ['Experimental', [['r4', 'Structural changes without full reload'], ['contain', 'CSS containment for item tables'],
+      ['c9', 'No auto-scroll to ad-hoc section (changes behaviour)'], ['k1', 'Send telemetry during idle time'],
+      ['t1', 'Cache lead time / catalog data for 10 min'], ['o1', 'Highlight the clicked row until the server answers'], ['q1', 'Queue background requests behind clicks'],
+      ['b1', 'Throttle Whatfix while working (reload page)'], ['b2', 'Bypass New Relic timer wrapper (reload page)']]],
   ];
+  const STATUS_EN = (s) => {
+    if (!s) return '';
+    if (s === 'aktiv') return 'active';
+    if (/^wartet/.test(s)) return 'waiting for the configuration menu';
+    if (/^aus/.test(s)) return 'off';
+    if (/^zu spät/.test(s)) return 'loaded too late – press F5';
+    if (/^nicht aktiv/.test(s)) return 'not active (OCA runs unchanged)';
+    return s;
+  };
   let ui = null;
   function mount() {
     if (ui || !W.document.body) return;
-    const pos = Object.assign({ x: 16, y: null, collapsed: false }, GM_getValue(K.ui, {}));
+    const pos = Object.assign({ x: 16, y: null, collapsed: true }, GM_getValue(K.ui, {}));
     const host = W.document.createElement('div');
     host.setAttribute('data-oca-fast-panel', '');
     host.style.cssText = 'all:initial;position:fixed;z-index:2147483646;left:' + pos.x + 'px;' + (pos.y == null ? 'bottom:16px;' : 'top:' + pos.y + 'px;');
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `
 <style>
-  :host{--bg:#fff;--fg:#1d2433;--mut:#5b6476;--bd:#d6dbe4;--ac:#01a982;--warn:#c62828}
-  @media (prefers-color-scheme:dark){:host{--bg:#1e222a;--fg:#e8ebf1;--mut:#9aa3b2;--bd:#394150}}
+  :host{--bg:#fff;--fg:#1d2433;--mut:#5b6476;--bd:#d6dbe4;--ac:#01a982;--warn:#c62828;--soft:#eef8f5}
+  @media (prefers-color-scheme:dark){:host{--bg:#1e222a;--fg:#e8ebf1;--mut:#9aa3b2;--bd:#394150;--soft:#20332e}}
   *{box-sizing:border-box;font:12px/1.4 system-ui,Segoe UI,Arial,sans-serif;color:var(--fg)}
-  .p{width:370px;max-width:calc(100vw - 24px);background:var(--bg);border:1px solid var(--bd);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25)}
-  .h{display:flex;align-items:center;gap:6px;padding:6px 8px;cursor:move;border-bottom:1px solid var(--bd);user-select:none}
-  .h b{flex:1} .b{padding:8px;max-height:70vh;overflow:auto}
-  select,button{border:1px solid var(--bd);background:var(--bg);border-radius:6px;padding:3px 6px;cursor:pointer}
-  button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--ac)}
-  .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
-  fieldset{border:1px solid var(--bd);border-radius:6px;margin:0 0 6px;padding:4px 6px} legend{color:var(--mut);font-size:11px}
-  label.c{display:flex;gap:4px;align-items:center;margin:2px 0} label.c.na{opacity:.55}
+  .p{width:360px;max-width:calc(100vw - 24px);background:var(--bg);border:1px solid var(--bd);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+  .h{display:flex;align-items:center;gap:6px;padding:6px 8px;cursor:move;user-select:none}
+  .h b{flex:1}
+  .badge{display:none;background:var(--warn);color:#fff;border-radius:9px;padding:0 6px;font-size:10px}
+  .badge.on{display:inline-block}
+  .b{padding:0 8px 8px;max-height:70vh;overflow:auto;border-top:1px solid var(--bd)}
+  select,button{border:1px solid var(--bd);background:var(--bg);border-radius:6px;padding:3px 8px;cursor:pointer}
+  button.pri{background:var(--ac);border-color:var(--ac);color:#fff}
+  button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--ac)}
+  .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+  .upd{margin:8px 0 6px;padding:6px 8px;border:1px solid var(--bd);border-radius:8px;background:var(--soft)}
+  .upd.new{border-color:var(--warn)}
+  .upd .t{font-weight:600}
+  details{border:1px solid var(--bd);border-radius:6px;margin:6px 0;padding:2px 6px}
+  summary{cursor:pointer;color:var(--mut);padding:3px 0}
+  fieldset{border:0;margin:0 0 4px;padding:0} legend{color:var(--mut);font-size:11px;padding:4px 0 0}
+  label.c{display:flex;gap:6px;align-items:center;margin:2px 0} label.c.na{opacity:.55}
   .na-t{color:var(--warn);font-size:10px;margin-left:auto}
   .g{display:grid;grid-template-columns:auto 1fr;gap:2px 8px} .g span:nth-child(odd){color:var(--mut)}
-  .st{font-size:11px;color:var(--mut);margin-bottom:6px} .warn{color:var(--warn)} .ok{color:var(--ac)}
+  .st{font-size:11px;color:var(--mut)} .warn{color:var(--warn)} .ok{color:var(--ac)}
   .dot{width:9px;height:9px;border-radius:50%;background:#999} .dot.on{background:var(--ac)} .dot.sh{background:#5b8def} .dot.cmp{background:#f0ad4e}
 </style>
-<div class="p" role="region" aria-label="OCA Fast Menu">
-  <div class="h" id="hd"><span class="dot" id="dot"></span><b>OCA Fast ${VERSION}</b><button type="button" id="col" aria-label="Ein-/Ausklappen">–</button></div>
+<div class="p" role="region" aria-label="OCA Fast">
+  <div class="h" id="hd"><span class="dot" id="dot" title="Status"></span><b>OCA Fast ${VERSION}</b><span class="badge" id="ubadge">Update</span>
+    <button type="button" id="col" aria-label="Show or hide panel">–</button></div>
   <div class="b" id="bd">
+    <div class="upd" id="ubox" aria-live="polite">
+      <div class="t" id="utitle"></div>
+      <div class="st" id="ustat"></div>
+      <div class="row" style="margin-bottom:0"><button type="button" id="uinst" class="pri" hidden>Install update</button><button type="button" id="ucheck">Check for updates</button></div>
+    </div>
     <div class="st" id="ps" aria-live="polite"></div>
-    <div class="row"><label for="mode">Modus</label><select id="mode">${Object.keys(MODES).map((k) => `<option value="${k}">${MODES[k]}</option>`).join('')}</select>
-      <button type="button" id="p03" title="Nur sichere Schalter: gezielte Updates, C1, C3, D1">Profil „Wie 0.3“</button></div>
-    ${SWITCHES.map(([g, list]) => `<fieldset><legend>${g}</legend>${list.map(([k, l]) => `<label class="c" id="l_${k}"><input type="checkbox" id="o_${k}"> ${l}<span class="na-t" id="n_${k}"></span></label>`).join('')}</fieldset>`).join('')}
-    <fieldset><legend>Version &amp; Updates</legend><div class="st" id="ustat" style="margin:0 0 4px"></div>
-      <div class="row" style="margin:0"><button type="button" id="ucheck">Nach Updates suchen</button><button type="button" id="uinst" hidden>Update installieren</button></div></fieldset>
-    <fieldset><legend>Optik</legend><label class="c"><input type="checkbox" id="o_logo"> WICKED-Logo statt HPE-Logo</label>
-      <div class="row" style="margin:2px 0"><label for="lsc">Größe</label><input type="range" id="lsc" min="1" max="4" step="0.1" style="flex:1"><span id="lscv" style="min-width:34px"></span></div>
-      <div class="row" style="margin:2px 0 0"><span class="st" id="lstat" style="margin:0"></span></div></fieldset>
-    <div class="st">Aktiv: aktivierte Schalter wirken. Vergleich: R1/R2/R3/D2 werden ausgeführt und gegen ein Referenz-Reload geprüft; C2/C3/C5 werden laufend geprüft und gelernt.</div>
-    <div class="g" id="stats"></div>
-    <div class="row" style="margin-top:6px"><button type="button" id="exp">Export (JSON)</button><button type="button" id="tpl">Template-Diagnose</button><button type="button" id="rep">Befundbericht</button><button type="button" id="prev">Schalter zurück</button><button type="button" id="rst">Zurücksetzen</button></div>
+    <div class="row"><label for="mode">Mode</label><select id="mode">${Object.keys(MODES).map((k) => `<option value="${k}">${MODES[k]}</option>`).join('')}</select>
+      <button type="button" id="rec" title="Reset all switches to the recommended defaults">Recommended settings</button></div>
+    <div class="row"><label class="c"><input type="checkbox" id="o_logo"> WICKED logo</label>
+      <label for="lsc" class="st">Size</label><input type="range" id="lsc" min="1" max="4" step="0.1" style="flex:1;min-width:80px"><span id="lscv" class="st" style="min-width:30px"></span></div>
+    <div class="st" id="lstat"></div>
+    <details id="adv"><summary>Advanced settings</summary>
+      ${SWITCHES.map(([g, list]) => `<fieldset><legend>${g}</legend>${list.map(([k, l]) => `<label class="c" id="l_${k}"><input type="checkbox" id="o_${k}"> ${l}<span class="na-t" id="n_${k}"></span></label>`).join('')}</fieldset>`).join('')}
+      <div class="row"><button type="button" id="p03" title="Only the safest switches">Minimal (safe) profile</button><button type="button" id="prev">Restore previous settings</button></div>
+    </details>
+    <details id="diag"><summary>Diagnostics &amp; feedback</summary>
+      <div class="st" style="margin:4px 0">Running into a problem? Download the log and the report and send them to the maintainer.</div>
+      <div class="row"><button type="button" id="exp">Download log (JSON)</button><button type="button" id="rep">Report for OCA team</button><button type="button" id="tpl">Template diagnostics</button><button type="button" id="rst">Clear log</button></div>
+      <div class="g" id="stats"></div>
+    </details>
   </div>
 </div>`;
     W.document.body.appendChild(host);
@@ -2995,6 +3028,8 @@
     const setCol = (c) => { $('bd').style.display = c ? 'none' : ''; $('col').textContent = c ? '+' : '–'; ui.collapsed = c; if (!c) renderPanel(); };
     setCol(pos.collapsed);
     $('col').addEventListener('click', () => { pos.collapsed = !pos.collapsed; setCol(pos.collapsed); GM_setValue(K.ui, pos); });
+    $('ubadge').addEventListener('click', () => { if (pos.collapsed) { pos.collapsed = false; setCol(false); GM_setValue(K.ui, pos); } });
+    $('diag').addEventListener('toggle', () => { if ($('diag').open) renderPanel(); });
     $('mode').value = mode;
     $('mode').addEventListener('change', (e) => {
       const m = e.target.value;
@@ -3002,8 +3037,8 @@
       mode = m; invalidateKey();
       applyAll();
       logEvent({ decision: 'mode', to: m });
-      if (modeAtLoad === 'off' && m !== 'off') refreshPanel('Patch wird erst nach F5 geladen.');
-      else if (m === 'off') refreshPanel('Original-Verhalten ab sofort; Patch komplett entfernt nach F5.');
+      if (modeAtLoad === 'off' && m !== 'off') refreshPanel('Reload the page (F5) to activate OCA Fast.');
+      else if (m === 'off') refreshPanel('OCA Fast is off. Reload the page (F5) to remove it completely.');
       else refreshPanel();
     });
     const syncBoxes = () => SWITCHES.forEach(([, list]) => list.forEach(([k]) => { $('o_' + k).checked = !!opts[k]; }));
@@ -3012,15 +3047,16 @@
       $('o_' + k).addEventListener('change', (e) => {
         opts[k] = e.target.checked; invalidateKey();
         let note = null;
-        if (k === 'r2' && opts.r2 && !(opts.liText && opts.vis)) note = 'R2 wirkt nur zusammen mit C2 und C3 (und nach einem Vergleichslauf).';
-        if (k === 'd2' && opts.d2 && !opts.d1) note = 'D2 wirkt nur zusammen mit D1.';
-        if (k === 'liText' && opts.liText && !Object.keys(learn.ws).length) note = 'C2 hat noch nichts gelernt – erst ein Vergleichslauf, sonst nutzt es weiter innerText.';
+        if (k === 'd2' && opts.d2 && !opts.d1) note = 'This switch only works together with “Prevent duplicate event handlers”.';
+        if (/^(p1|p2|b1|b2)$/.test(k)) note = 'Reload the page (F5) for this change to take effect.';
         GM_setValue(K.opts, opts); applyAll(); logEvent({ decision: 'switch', key: OPT_LABEL[k], on: opts[k] }); refreshPanel(note);
       });
     }));
+    const setRecommended = () => { Object.assign(opts, PROFILE_03, NEW_043); RETIRED.forEach((k) => { opts[k] = false; }); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); syncBoxes(); };
+    $('rec').addEventListener('click', () => { setRecommended(); logEvent({ decision: 'profile', name: 'recommended' }); refreshPanel('Recommended settings restored.'); });
     $('p03').addEventListener('click', () => {
       Object.assign(opts, PROFILE_03); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); syncBoxes();
-      logEvent({ decision: 'profile', name: 'wie 0.3' }); refreshPanel('Profil „Wie 0.3“ gesetzt.');
+      logEvent({ decision: 'profile', name: 'wie 0.3' }); refreshPanel('Minimal (safe) profile set.');
     });
     $('exp').addEventListener('click', () => { flushNow(); download('oca-fast-log-' + stamp() + '.json', exportData()); });
     $('rep').addEventListener('click', () => {
@@ -3028,22 +3064,22 @@
         const blob = new Blob([report()], { type: 'text/markdown' });
         const a = W.document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'oca-befundbericht-' + stamp() + '.md';
         W.document.body.appendChild(a); a.click(); ST(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
-      } catch (e) { refreshPanel('Befundbericht fehlgeschlagen: ' + String(e).slice(0, 120)); }
+      } catch (e) { refreshPanel('Could not create the report: ' + String(e).slice(0, 120)); }
     });
     $('prev').addEventListener('click', () => {
       const p = GM_getValue(K.optsPrev, null);
-      if (!p) { refreshPanel('Keine vorherigen Schalter gespeichert.'); return; }
+      if (!p) { refreshPanel('No previous settings saved.'); return; }
       Object.assign(opts, p); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); syncBoxes();
-      logEvent({ decision: 'opts-restored' }); refreshPanel('Vorherige Schalter wiederhergestellt.');
+      logEvent({ decision: 'opts-restored' }); refreshPanel('Previous settings restored.');
     });
-    $('tpl').addEventListener('click', () => { try { download('oca-fast-templates-' + stamp() + '.json', templateDiag()); } catch (e) { refreshPanel('Template-Diagnose fehlgeschlagen: ' + String(e).slice(0, 120)); } });
+    $('tpl').addEventListener('click', () => { try { download('oca-fast-templates-' + stamp() + '.json', templateDiag()); } catch (e) { refreshPanel('Template diagnostics failed: ' + String(e).slice(0, 120)); } });
     $('rst').addEventListener('click', () => {
-      if (!W.confirm('Protokoll und Statistik löschen? (Gelerntes und letzter Patch-Stand bleiben erhalten.)')) return;
+      if (!W.confirm('Clear the log and statistics? (Learned data and settings are kept.)')) return;
       const f = freshStats(); Object.keys(stats).forEach((k) => delete stats[k]); Object.assign(stats, f);
-      events.length = 0; flushNow(); refreshPanel();
+      events.length = 0; flushNow(); refreshPanel('Log cleared.');
     });
     let drag = null;
-    $('hd').addEventListener('pointerdown', (e) => { if (e.target.tagName === 'BUTTON') return; const r = host.getBoundingClientRect(); drag = { dx: e.clientX - r.left, dy: e.clientY - r.top }; $('hd').setPointerCapture(e.pointerId); });
+    $('hd').addEventListener('pointerdown', (e) => { if (e.target.tagName === 'BUTTON' || e.target.id === 'ubadge') return; const r = host.getBoundingClientRect(); drag = { dx: e.clientX - r.left, dy: e.clientY - r.top }; $('hd').setPointerCapture(e.pointerId); });
     $('hd').addEventListener('pointermove', (e) => { if (!drag) return; pos.x = Math.max(0, Math.min(W.innerWidth - 60, e.clientX - drag.dx)); pos.y = Math.max(0, Math.min(W.innerHeight - 30, e.clientY - drag.dy)); host.style.left = pos.x + 'px'; host.style.top = pos.y + 'px'; host.style.bottom = 'auto'; });
     $('hd').addEventListener('pointerup', () => { if (drag) { drag = null; GM_setValue(K.ui, pos); } });
     ui.syncBoxes = syncBoxes;
@@ -3066,117 +3102,124 @@
   }
   function renderPanel() {
     if (!ui) return;
-    try { ui.$('col').style.color = updAvailable() ? '#c62828' : ''; ui.$('col').title = updAvailable() ? 'Update ' + upd.latest + ' verfügbar' : ''; } catch (e) { /* ignore */ }
-    if (ui.collapsed) return;                           // eingeklappt: nichts zeichnen
     const $ = ui.$;
+    const hasUpd = updAvailable();
+    try { $('ubadge').classList.toggle('on', hasUpd); $('ubadge').title = hasUpd ? 'Version ' + upd.latest + ' is available' : ''; } catch (e) { /* ignore */ }
+    if (ui.collapsed) return;                           // eingeklappt: nichts zeichnen
     {
       const u = updUrls();
-      $('ustat').textContent = 'Installiert: ' + VERSION + (updAvailable() ? ' · Neu: ' + upd.latest : upd.latest ? ' · aktuell' : '') +
-        ' · geprüft: ' + (upd.checking ? 'läuft …' : fmtTime(upd.lastCheck)) + (upd.error ? ' · Fehler: ' + upd.error : '') + (u.ok ? '' : ' · keine Update-Adresse');
-      $('uinst').hidden = !updAvailable();
+      $('ubox').classList.toggle('new', hasUpd);
+      $('utitle').textContent = hasUpd ? 'Version ' + upd.latest + ' is available' : upd.checking ? 'Checking for updates …' : upd.error ? 'Update check failed' : upd.latest ? 'You are up to date' : 'Version ' + VERSION;
+      $('ustat').textContent = 'Installed: ' + VERSION + ' · last checked: ' + (upd.checking ? 'now' : fmtTime(upd.lastCheck)) + (upd.error ? ' · ' + upd.error : '') + (u.ok ? '' : ' · no update address configured');
+      $('uinst').hidden = !hasUpd;
     }
     if (ui.syncBoxes) ui.syncBoxes();
     $('dot').className = 'dot ' + ({ on: 'on', shadow: 'sh', compare: 'cmp' }[mode] || '');
+    $('dot').title = MODES[mode] || '';
     const ok = patchStatus === 'aktiv';
-    const bad = patchNotes.concat(utilsNotes).filter((n) => !/: ok$/.test(n) && !/: 0$/.test(n));
-    let head = 'Patch: <span class="' + (ok ? 'ok' : (mode === 'off' ? '' : 'warn')) + '">' + esc(patchStatus) + '</span>' +
-      ' · menu_utils: <span class="' + (utilsStatus === 'aktiv' ? 'ok' : '') + '">' + esc(utilsStatus) + '</span>';
-    if (!ok && lastPatch) head += '<br>Letzter Stand (' + esc(lastPatch.at.slice(0, 16).replace('T', ' ')) + '): ' + esc(lastPatch.patchStatus);
-    if (bad.length) head += '<br><span class="warn">' + bad.map(esc).join('<br>') + '</span>';
-    if (panelNote) head += '<br><span class="warn">' + esc(panelNote) + '</span>';
+    let head;
+    if (mode === 'off') head = 'OCA Fast is <b>off</b>.';
+    else if (ok) head = '<span class="ok">● Active on this page.</span>';
+    else if (/^wartet/.test(patchStatus)) head = 'Open a configuration to activate OCA Fast.';
+    else head = '<span class="warn">' + esc(STATUS_EN(patchStatus)) + '</span>';
+    if (panelNote) head += '<br><b>' + esc(panelNote) + '</b>';
     $('ps').innerHTML = head;
     $('o_logo').checked = !!logoCfg.on;
-    $('lstat').textContent = !logoCfg.on ? 'aus' : logo.el ? (logo.how || '') + ' · ' + logo.kind : 'Logo nicht gefunden';
+    $('lstat').textContent = !logoCfg.on ? '' : logo.el ? '' : 'Logo position not found on this page.';
     SWITCHES.forEach(([, list]) => list.forEach(([k]) => {
       const na = avail[k] === false;
       $('l_' + k).classList.toggle('na', na);
-      $('n_' + k).textContent = na ? 'n/v' : '';
-      $('l_' + k).title = na ? (availWhy[k] || 'nicht verfügbar') : '';
+      $('n_' + k).textContent = na ? 'n/a' : '';
+      $('l_' + k).title = na ? (availWhy[k] || 'not available') : '';
     }));
+    if (!$('diag').open) return;                        // Diagnose zu: Statistik nicht berechnen
+    const bad = patchNotes.concat(utilsNotes).filter((n) => !/: ok$/.test(n) && !/: 0$/.test(n));
     const k = optsKey();
     const rows = [
-      ['Schalter', k],
+      ['Active switches', k],
       ['Updates', stats.updates],
-      ['Struktur / Server-Refresh', stats.structural + ' / ' + stats.serverRefresh],
-      ['Reload nötig / davon R1-fähig', stats.unsafe + stats.r1 + stats.r1Fallback + ' / ' + stats.r1Capable],
-      ['Gezielt möglich (nur Leerlauf)', stats.fastCapable + ' ' + pct(stats.fastCapable, stats.updates) + ' (' + stats.noopOnly + ')'],
+      ['Structural / server refresh', stats.structural + ' / ' + stats.serverRefresh],
+      ['Reload needed / R1-capable', stats.unsafe + stats.r1 + stats.r1Fallback + ' / ' + stats.r1Capable],
+      ['Targeted possible (no-op only)', stats.fastCapable + ' ' + pct(stats.fastCapable, stats.updates) + ' (' + stats.noopOnly + ')'],
     ];
     const rb = stats.reloadByOpts[k], rp = stats.reloadPaintByOpts[k], up = stats.updatePaintByOpts[k];
-    if (rb && rb.length) rows.push(['Ø Reload', avg(rb) + ' ms, bis Bild ' + avg(rp) + ' ms (' + rb.length + ')']);
-    if (up && up.length) rows.push(['Ø Update bis Bild', avg(up) + ' ms (' + up.length + ')']);
-    if (stats.shadowCapableReloadMs.length) rows.push(['Σ vermeidbar (Schatten)', sum(stats.shadowCapableReloadMs) + ' ms']);
-    if (stats.fast) rows.push(['Gezielt ausgeführt', stats.fast + ', Ø ' + avg(stats.fastMs) + ' ms, bis Bild ' + avg(stats.fastPaintMs) + ' ms']);
-    if (stats.r1 || stats.r1Fallback) rows.push(['R1 ausgeführt / Fallback', stats.r1 + ' / ' + stats.r1Fallback + (stats.r1Ms.length ? ', Ø ' + avg(stats.r1Ms) + ' ms, bis Bild ' + avg(stats.r1PaintMs) + ' ms' : '')]);
-    if (stats.compares) rows.push(['Vergleiche gezielt/R1: echte Abw. / nur versteckt', stats.compares + ': ' + stats.compareDiffs + ' / ' + stats.compareHiddenOnly]);
-    if (stats.reloadCompares) rows.push(['Vergleiche Reload: echte Abw.', stats.reloadCompares + ': ' + stats.reloadCompareDiffs]);
-    if (stats.liChecks) rows.push(['C2 Prüf. / Fehlentsch.', stats.liChecks + ' / ' + stats.liMismatch]);
-    if (stats.liUnknown || stats.liUnknownHidden) rows.push(['C2 unbekannt (innerText / R2 neu)', stats.liUnknown + ' / ' + stats.liUnknownHidden + ' (' + stats.r2Rerun + ')']);
-    if (stats.visChecks) rows.push(['C3 Prüf. / Abweichungen', stats.visChecks + ' / ' + stats.visMismatch]);
-    if (stats.c5Checks) rows.push(['C5 Prüf. / Abweichungen', stats.c5Checks + ' / ' + stats.c5Mismatch]);
-    if (stats.c5Jq || stats.c5Fast) rows.push(['Gruppen-show jQuery / schnell', stats.c5Jq + ' (' + Math.round(stats.c5JqMs) + ' ms) / ' + stats.c5Fast]);
-    if (stats.r2 || stats.r2SkippedNoLearn) rows.push(['R2 unsichtbar / übersprungen (nicht gelernt)', stats.r2 + ' / ' + stats.r2SkippedNoLearn]);
-    if (stats.r3Deferred) rows.push(['R3 verzögert / nachgeholt (Leerlauf)', stats.r3Deferred + ' / ' + stats.r3Flushed + ' (' + stats.r3IdleFlushed + ')']);
-    if (stats.d2Skip || stats.d2Render) rows.push(['D2 Ad-Hoc übersprungen / gerendert', stats.d2Skip + ' / ' + stats.d2Render]);
+    if (rb && rb.length) rows.push(['Avg reload', avg(rb) + ' ms, until paint ' + avg(rp) + ' ms (' + rb.length + ')']);
+    if (up && up.length) rows.push(['Avg update until paint', avg(up) + ' ms (' + up.length + ')']);
+    if (stats.shadowCapableReloadMs.length) rows.push(['Σ avoidable (measure mode)', sum(stats.shadowCapableReloadMs) + ' ms']);
+    if (stats.fast) rows.push(['Targeted updates', stats.fast + ', avg ' + avg(stats.fastMs) + ' ms, until paint ' + avg(stats.fastPaintMs) + ' ms']);
+    if (stats.r1 || stats.r1Fallback) rows.push(['R1 rebuilds / fallback', stats.r1 + ' / ' + stats.r1Fallback + (stats.r1Ms.length ? ', avg ' + avg(stats.r1Ms) + ' ms, until paint ' + avg(stats.r1PaintMs) + ' ms' : '')]);
+    if (stats.compares) rows.push(['Compares targeted/R1: diffs / hidden-only', stats.compares + ': ' + stats.compareDiffs + ' / ' + stats.compareHiddenOnly]);
+    if (stats.reloadCompares) rows.push(['Compares reload: diffs', stats.reloadCompares + ': ' + stats.reloadCompareDiffs]);
+    if (stats.liChecks) rows.push(['C2 checks / mismatches', stats.liChecks + ' / ' + stats.liMismatch]);
+    if (stats.liUnknown || stats.liUnknownHidden) rows.push(['C2 unknown', stats.liUnknown + ' / ' + stats.liUnknownHidden + ' (' + stats.r2Rerun + ')']);
+    if (stats.visChecks) rows.push(['C3 checks / mismatches', stats.visChecks + ' / ' + stats.visMismatch]);
+    if (stats.c5Checks) rows.push(['C5 checks / mismatches', stats.c5Checks + ' / ' + stats.c5Mismatch]);
+    if (stats.c5Jq || stats.c5Fast) rows.push(['Group show jQuery / fast', stats.c5Jq + ' (' + Math.round(stats.c5JqMs) + ' ms) / ' + stats.c5Fast]);
+    if (stats.r2 || stats.r2SkippedNoLearn) rows.push(['R2 hidden / skipped', stats.r2 + ' / ' + stats.r2SkippedNoLearn]);
+    if (stats.r3Deferred) rows.push(['R3 deferred / flushed (idle)', stats.r3Deferred + ' / ' + stats.r3Flushed + ' (' + stats.r3IdleFlushed + ')']);
+    if (stats.d2Skip || stats.d2Render) rows.push(['D2 ad-hoc skipped / rendered', stats.d2Skip + ' / ' + stats.d2Render]);
     const L = stats.leakLast;
-    if (L) rows.push(['Handler keydown/mousemove/view-btn/err-lnk/AdHoc-Kopf', L.windowKeydown + '/' + L.menuMousemove + '/' + L.viewBtnClick + '/' + L.errLinkMax + '/' + L.adhocHeaderClick + (stats.d1Removed ? ' · D1 entfernt ' + stats.d1Removed : '')]);
-    if (stats.slowCalls || stats.longTasks) rows.push(['Langsame Aktionen / Long Tasks', stats.slowCalls + ' / ' + stats.longTasks]);
-    if (stats.watchdog || stats.guardOff || stats.watchdogSkipped) rows.push(['Watchdog / übersprungen (OCA) / Leistungswächter', stats.watchdog + ' / ' + stats.watchdogSkipped + ' / ' + stats.guardOff]);
-    if (stats.d3Runs) rows.push(['D3 Reloads ohne Doppelarbeit / Fehler', stats.d3Runs + ' / ' + stats.d3Errors]);
-    if (stats.c12Hit || stats.c12Miss) rows.push(['C12 bekannt / neu gelesen (Lesen gespart)', stats.c12Hit + ' / ' + stats.c12Miss + ' (' + stats.c12Skipped + '×, ' + dcache.size + ' Einträge)']);
-    if (stats.r5 || stats.r5Fallback) rows.push(['R5 umgerechnet / Reload (Gründe)', stats.r5 + ' / ' + stats.r5Fallback + (Object.keys(stats.r5Reasons).length ? ' (' + Object.entries(stats.r5Reasons).map(([k, v]) => k + ' ' + v).join(', ') + ')' : '')]);
-    if (stats.n1Merged) rows.push(['N1 Server-Anfragen zusammengeführt', stats.n1Merged]);
-    if (stats.profMs) { const tp = profTop(Object.fromEntries(Object.entries(stats.layoutProf).map(([k, v]) => [k, v.total])), 1)[0]; rows.push(['P1 Layout gesamt / Top', Math.round(stats.profMs) + ' ms' + (tp ? ' / ' + tp[0].slice(0, 60) + ' ' + Math.round(tp[1]) + ' ms' : '')]); }
-    if (stats.c13Fast || stats.z2Fast) rows.push(['C13 / Z2 ohne Stilberechnung', stats.c13Fast + ' / ' + stats.z2Fast]);
-    if (stats.z1Deferred) rows.push(['Z1 Zähler verschoben / ausgeführt / Zeit', stats.z1Deferred + ' / ' + stats.z1Flushed + ' / ' + Math.round(stats.z1Ms) + ' ms']);
-    if (stats.c10Runs) rows.push(['C10 Durchläufe / Zeilen / Lesezeit', stats.c10Runs + ' / ' + stats.c10Lis + ' / ' + Math.round(stats.c10ReadMs) + ' ms']);
+    if (L) rows.push(['Handler keydown/mousemove/view-btn/err-lnk/AdHoc-Kopf', L.windowKeydown + '/' + L.menuMousemove + '/' + L.viewBtnClick + '/' + L.errLinkMax + '/' + L.adhocHeaderClick + (stats.d1Removed ? ' · D1 removed ' + stats.d1Removed : '')]);
+    if (stats.slowCalls || stats.longTasks) rows.push(['Slow actions / long tasks', stats.slowCalls + ' / ' + stats.longTasks]);
+    if (stats.watchdog || stats.guardOff || stats.watchdogSkipped) rows.push(['Watchdog / skipped (OCA) / guard', stats.watchdog + ' / ' + stats.watchdogSkipped + ' / ' + stats.guardOff]);
+    if (stats.d3Runs) rows.push(['D3 reloads / errors', stats.d3Runs + ' / ' + stats.d3Errors]);
+    if (stats.c12Hit || stats.c12Miss) rows.push(['C12 known / re-read', stats.c12Hit + ' / ' + stats.c12Miss + ' (' + stats.c12Skipped + '×, ' + dcache.size + ' entries)']);
+    if (stats.r5 || stats.r5Fallback) rows.push(['R5 converted / reload (reasons)', stats.r5 + ' / ' + stats.r5Fallback + (Object.keys(stats.r5Reasons).length ? ' (' + Object.entries(stats.r5Reasons).map(([k, v]) => k + ' ' + v).join(', ') + ')' : '')]);
+    if (stats.n1Merged) rows.push(['N1 merged server requests', stats.n1Merged]);
+    if (stats.profMs) { const tp = profTop(Object.fromEntries(Object.entries(stats.layoutProf).map(([k, v]) => [k, v.total])), 1)[0]; rows.push(['P1 layout total / top', Math.round(stats.profMs) + ' ms' + (tp ? ' / ' + tp[0].slice(0, 60) + ' ' + Math.round(tp[1]) + ' ms' : '')]); }
+    if (stats.c13Fast || stats.z2Fast) rows.push(['C13 / Z2 fast', stats.c13Fast + ' / ' + stats.z2Fast]);
+    if (stats.z1Deferred) rows.push(['Z1 counters deferred / run / time', stats.z1Deferred + ' / ' + stats.z1Flushed + ' / ' + Math.round(stats.z1Ms) + ' ms']);
+    if (stats.c10Runs) rows.push(['C10 runs / rows / read time', stats.c10Runs + ' / ' + stats.c10Lis + ' / ' + Math.round(stats.c10ReadMs) + ' ms']);
     const l1s = Object.values(stats.l1Skipped).reduce((a, b) => a + b, 0), l1r = Object.values(stats.l1Ran).reduce((a, b) => a + b, 0);
-    if (l1s || l1r) rows.push(['L1 Loader gespart / ausgeführt (Zellen übernommen)', l1s + ' / ' + l1r + ' (' + stats.l1Restored + ')']);
-    if (stats.s1Skipped || stats.s1Ran) rows.push(['S1 Ad-Hoc-Suche gespart / ausgeführt', stats.s1Skipped + ' / ' + stats.s1Ran]);
-    if (stats.structural) rows.push(['Strukturänderungen R4-fähig / R4 / Fallback', stats.r4Capable + ' von ' + stats.structural + ' / ' + stats.r4 + ' / ' + stats.r4Fallback + (stats.r4Ms.length ? ', Ø ' + avg(stats.r4Ms) + ' ms' : '')]);
+    if (l1s || l1r) rows.push(['L1 loaders saved / run (cells reused)', l1s + ' / ' + l1r + ' (' + stats.l1Restored + ')']);
+    if (stats.s1Skipped || stats.s1Ran) rows.push(['S1 ad-hoc search saved / run', stats.s1Skipped + ' / ' + stats.s1Ran]);
+    if (stats.structural) rows.push(['Structural R4-capable / R4 / fallback', stats.r4Capable + ' of ' + stats.structural + ' / ' + stats.r4 + ' / ' + stats.r4Fallback + (stats.r4Ms.length ? ', avg ' + avg(stats.r4Ms) + ' ms' : '')]);
     if (stats.loaf) rows.push(['Long Animation Frames (> 1 s)', stats.loaf]);
-    if (stats.priceExtVisible !== null) rows.push(['Extended/Delta-Preis sichtbar', stats.priceExtVisible ? 'ja (Preis lädt bei Auswahländerung)' : 'nein']);
-    if (stats.k1Deferred) rows.push(['K1 Telemetrie verschoben', stats.k1Deferred]);
+    if (stats.priceExtVisible !== null) rows.push(['Extended/delta price visible', stats.priceExtVisible ? 'yes (price reloads on change)' : 'no']);
+    if (stats.k1Deferred) rows.push(['K1 telemetry deferred', stats.k1Deferred]);
     {
       const nv = Object.entries(stats.net);
       if (nv.length) {
         const clicks = stats.netCalls.filter((x) => x.click && x.ms != null);
         const top = nv.sort((a, b) => b[1].total - a[1].total)[0];
-        if (clicks.length) rows.push(['Klick-Anfragen Server Ø / max', avg(clicks.map((x) => x.ms)) + ' / ' + Math.round(Math.max(...clicks.map((x) => x.ms))) + ' ms (' + clicks.length + ')']);
-        rows.push(['Server gesamt (Top-Methode)', top[0].slice(0, 40) + ': ' + top[1].n + '×, Σ ' + Math.round(top[1].total / 1000) + ' s']);
-        if (stats.netSync) rows.push(['Synchrone Anfragen (Browser eingefroren)', stats.netSync + '×, Σ ' + Math.round(stats.netSyncMs) + ' ms']);
+        if (clicks.length) rows.push(['Click requests server avg / max', avg(clicks.map((x) => x.ms)) + ' / ' + Math.round(Math.max(...clicks.map((x) => x.ms))) + ' ms (' + clicks.length + ')']);
+        rows.push(['Server total (top method)', top[0].slice(0, 40) + ': ' + top[1].n + '×, Σ ' + Math.round(top[1].total / 1000) + ' s']);
+        if (stats.netSync) rows.push(['Synchronous requests (browser frozen)', stats.netSync + '×, Σ ' + Math.round(stats.netSyncMs) + ' ms']);
         const pr = Object.entries(stats.netProto).map(([k, v]) => k + ' ' + v).join(', ');
-        if (pr) rows.push(['Protokoll', pr]);
+        if (pr) rows.push(['Protocol', pr]);
       }
     }
-    if (stats.t4Hit || stats.t4Store) rows.push(['T4 Templates aus Cache / gespeichert', stats.t4Hit + ' / ' + stats.t4Store]);
-    if (stats.i2Skipped) rows.push(['I2 veraltete Konfig-Info übersprungen', stats.i2Skipped]);
-    if (stats.j2Learned) rows.push(['J2 gelernte Dropdowns', stats.j2Learned]);
-    if (stats.r5Extra) rows.push(['R5 Zusatzfelder übernommen', stats.r5Extra]);
-    { const tp = Object.entries(stats.timerProf).sort((a, b) => b[1].total - a[1].total)[0]; if (tp) rows.push(['P2 langsame Timer / Top', stats.slowTimers + ' / ' + tp[0].slice(0, 50) + ' Σ ' + Math.round(tp[1].total) + ' ms']); }
-    if (stats.t1Hit || stats.t1Store) rows.push(['T1 aus Cache / gespeichert', stats.t1Hit + ' / ' + stats.t1Store]);
-    if (stats.o1Marked) rows.push(['O1 Positionen markiert', stats.o1Marked]);
-    if (stats.q1Deferred) rows.push(['Q1 zurückgestellt (max. Wartezeit)', stats.q1Deferred + ' (' + Math.round(stats.q1MaxWait) + ' ms)']);
-    if (stats.b3Runs || stats.b3Dropped) rows.push(['B3 Toggles direkt / verworfene Doppelklicks / Zeit', stats.b3Runs + ' / ' + stats.b3Dropped + ' / ' + Math.round(stats.b3Ms) + ' ms']);
-    if (stats.j1Fast || stats.j1Real) rows.push(['J1 gelernt / echt (Signaturen, gesperrt)', stats.j1Fast + ' / ' + stats.j1Real + ' (' + j1.size + ', ' + stats.j1Blocked + ')']);
-    if (stats.j2Fast || stats.j2Real) rows.push(['J2 Dropdown schnell / echt', stats.j2Fast + ' / ' + stats.j2Real]);
-    if (stats.i1Deferred) rows.push(['I1 Nacharbeiten zurückgestellt (max. Wartezeit)', stats.i1Deferred + ' (' + Math.round(stats.i1MaxWait) + ' ms)']);
-    if (stats.b1Deferred || stats.b2) rows.push(['B1 Whatfix verschoben / B2 aktiv', stats.b1Deferred + ' / ' + (stats.b2 ? 'ja' : 'nein')]);
-    { const ia = Object.entries(stats.inputAgg).sort((a, b) => b[1].max - a[1].max)[0]; if (ia) rows.push(['Langsamste Eingabe', ia[0].slice(0, 40) + ' max ' + Math.round(ia[1].max) + ' ms (Ø ' + Math.round(ia[1].dur / ia[1].n) + ')']); }
-    if (stats.c6Fast) rows.push(['C6 Pfeile ohne Animation', stats.c6Fast]);
-    if (stats.c8Skipped) rows.push(['C8 resize eingespart', stats.c8Skipped]);
-    if (stats.c9Skipped) rows.push(['C9 Auto-Scroll unterdrückt', stats.c9Skipped]);
-    if (lastSize) rows.push(['Konfiguration (Pos./Auswahlen/Meldungen/DOM)', lastSize.items + ' / ' + lastSize.choices + ' / ' + lastSize.msgs + ' / ' + lastSize.dom]);
-    if (stats.fallback || stats.errors || stats.jsErrors) rows.push(['Fallback / Fehler / JS-Fehler', stats.fallback + ' / ' + stats.errors + ' / ' + stats.jsErrors]);
-    rows.push(['Ereignisse im Protokoll', events.length + (stats.evDropped ? ' (' + stats.evDropped + ' verworfen)' : '')]);
+    if (stats.t4Hit || stats.t4Store) rows.push(['T4 templates from cache / stored', stats.t4Hit + ' / ' + stats.t4Store]);
+    if (stats.i2Skipped) rows.push(['I2 stale config info skipped', stats.i2Skipped]);
+    if (stats.j2Learned) rows.push(['J2 learned dropdowns', stats.j2Learned]);
+    if (stats.r5Extra) rows.push(['R5 extra fields applied', stats.r5Extra]);
+    { const tp = Object.entries(stats.timerProf).sort((a, b) => b[1].total - a[1].total)[0]; if (tp) rows.push(['P2 slow timers / top', stats.slowTimers + ' / ' + tp[0].slice(0, 50) + ' Σ ' + Math.round(tp[1].total) + ' ms']); }
+    if (stats.t1Hit || stats.t1Store) rows.push(['T1 from cache / stored', stats.t1Hit + ' / ' + stats.t1Store]);
+    if (stats.o1Marked) rows.push(['O1 rows highlighted', stats.o1Marked]);
+    if (stats.q1Deferred) rows.push(['Q1 queued (max wait)', stats.q1Deferred + ' (' + Math.round(stats.q1MaxWait) + ' ms)']);
+    if (stats.b3Runs || stats.b3Dropped) rows.push(['B3 toggles / dropped double clicks / time', stats.b3Runs + ' / ' + stats.b3Dropped + ' / ' + Math.round(stats.b3Ms) + ' ms']);
+    if (stats.j1Fast || stats.j1Real) rows.push(['J1 learned / real (keys, blocked)', stats.j1Fast + ' / ' + stats.j1Real + ' (' + j1.size + ', ' + stats.j1Blocked + ')']);
+    if (stats.j2Fast || stats.j2Real) rows.push(['J2 dropdown fast / real', stats.j2Fast + ' / ' + stats.j2Real]);
+    if (stats.i1Deferred) rows.push(['I1 deferred work (max wait)', stats.i1Deferred + ' (' + Math.round(stats.i1MaxWait) + ' ms)']);
+    if (stats.b1Deferred || stats.b2) rows.push(['B1 Whatfix deferred / B2 active', stats.b1Deferred + ' / ' + (stats.b2 ? 'yes' : 'no')]);
+    { const ia = Object.entries(stats.inputAgg).sort((a, b) => b[1].max - a[1].max)[0]; if (ia) rows.push(['Slowest input', ia[0].slice(0, 40) + ' max ' + Math.round(ia[1].max) + ' ms (Ø ' + Math.round(ia[1].dur / ia[1].n) + ')']); }
+    if (stats.c6Fast) rows.push(['C6 arrows without animation', stats.c6Fast]);
+    if (stats.c8Skipped) rows.push(['C8 resize saved', stats.c8Skipped]);
+    if (stats.c9Skipped) rows.push(['C9 auto-scroll suppressed', stats.c9Skipped]);
+    if (lastSize) rows.push(['Configuration (items/choices/messages/DOM)', lastSize.items + ' / ' + lastSize.choices + ' / ' + lastSize.msgs + ' / ' + lastSize.dom]);
+    if (stats.fallback || stats.errors || stats.jsErrors) rows.push(['Fallback / errors / JS errors', stats.fallback + ' / ' + stats.errors + ' / ' + stats.jsErrors]);
+    rows.push(['Events in log', events.length + (stats.evDropped ? ' (' + stats.evDropped + ' dropped)' : '')]);
+    if (bad.length) rows.unshift(['Patch notes', bad.join(' · ')]);
+    rows.unshift(['Menu patch / utils', STATUS_EN(patchStatus) + ' / ' + STATUS_EN(utilsStatus)]);
     $('stats').innerHTML = rows.map((r) => '<span>' + esc(r[0]) + '</span><span>' + esc(r[1]) + '</span>').join('');
   }
 
   try {
-    GM_registerMenuCommand('OCA Fast: Notaus (Original ab F5)', () => { GM_setValue(K.mode, 'off'); mode = 'off'; invalidateKey(); applyAll(); logEvent({ decision: 'notaus' }); flushNow(); refreshPanel('Aus – wirkt vollständig nach F5.'); });
-    GM_registerMenuCommand('OCA Fast: Nach Updates suchen', () => checkUpdate(true));
-    GM_registerMenuCommand('OCA Fast: WICKED-Logo an/aus', () => setLogo(!logoCfg.on));
-    GM_registerMenuCommand('OCA Fast: Profil „Wie 0.3“', () => { Object.assign(opts, PROFILE_03); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); refreshPanel('Profil „Wie 0.3“ gesetzt.'); });
-    GM_registerMenuCommand('OCA Fast: Empfohlen (0.5)', () => { Object.assign(opts, PROFILE_03, NEW_043); RETIRED.forEach((k) => { opts[k] = false; }); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); if (ui && ui.syncBoxes) ui.syncBoxes(); refreshPanel('Empfohlene Schalter gesetzt.'); });
+    GM_registerMenuCommand('OCA Fast: Turn off (original OCA after F5)', () => { GM_setValue(K.mode, 'off'); mode = 'off'; invalidateKey(); applyAll(); logEvent({ decision: 'notaus' }); flushNow(); refreshPanel('OCA Fast is off. Reload the page (F5) to remove it completely.'); });
+    GM_registerMenuCommand('OCA Fast: Check for updates', () => checkUpdate(true));
+    GM_registerMenuCommand('OCA Fast: WICKED logo on/off', () => setLogo(!logoCfg.on));
+    GM_registerMenuCommand('OCA Fast: Recommended settings', () => { Object.assign(opts, PROFILE_03, NEW_043); RETIRED.forEach((k) => { opts[k] = false; }); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); if (ui && ui.syncBoxes) ui.syncBoxes(); refreshPanel('Recommended settings restored.'); });
+    GM_registerMenuCommand('OCA Fast: Minimal (safe) profile', () => { Object.assign(opts, PROFILE_03); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); if (ui && ui.syncBoxes) ui.syncBoxes(); refreshPanel('Minimal (safe) profile set.'); });
   } catch (e) { /* ignore */ }
 
   // ---------------------------------------------------------------------------
