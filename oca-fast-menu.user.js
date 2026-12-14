@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.6.2)
+// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.7.0)
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
-// @version      0.6.6
+// @version      0.7.0
 // @description  Makes the HPE OCA configuration menu faster: targeted menu updates instead of full reloads, fewer layout recalculations, faster dropdowns and section toggles. Runs locally in your browser.
 // @match        https://ngc-pro-oca-internal.its.hpecorp.net/oca/*
 // @run-at       document-start
@@ -19,6 +19,19 @@
 // ==/UserScript==
 
 /*
+ * CHANGELOG 0.7.0 (Grundlage: Log/Befundbericht 14.12. 13:01 – Whatfix 491 langsame Timer, Σ 139 s, max 3,4 s;
+ *                  B1 hat 767 Timer verschoben, die Callbacks liefen danach aber in voller Länge)
+ *  NEW  W1 Whatfix komplett blockieren (experimentell, Standard an, F5): Whatfix-Skripte/-iframes werden nicht
+ *       eingefügt (appendChild/insertBefore/append/prepend + Parser-Skripte bis DOMContentLoaded), Whatfix-
+ *       XHR/fetch/sendBeacon werden verworfen. Jede blockierte Adresse steht im Log (w1-blocked), Fehler aus
+ *       OCA-Code, der Whatfix erwartet, als w1-error.
+ *  CHG  B1 deutlich stärker (falls Whatfix trotzdem läuft): wirkt nicht nur 1,5 s nach Eingaben, sondern auch
+ *       während Menü-Updates und laufender Klick-Anfragen; Ruhefenster 3 s, max. Wartezeit 30 s; Timeouts laufen
+ *       nur noch in Leerlaufzeit (requestIdleCallback); Intervalle höchstens alle 2 s; requestAnimationFrame und
+ *       MutationObserver von Whatfix werden ebenfalls zurückgestellt bzw. gebündelt.
+ *  CHG  Minimal-Profil = alle Schalter außer „Experimental“, Profiler P1/P2 aus.
+ *  CHG  Standard: alle experimentellen Schalter an (außer C9). Einmalig auch für bestehende Einstellungen.
+ *
  * CHANGELOG 0.6.6 (Grundlage: Log/Befundbericht 02.12. 13:29)
  *  FIX  B1 Whatfix drosseln griff nie (0 verschoben): erkannte nur Timer ab 100 ms Verzögerung und wirkte erst
  *       nach F5. Jetzt: jeder Timer, dessen Aufrufer aus Whatfix stammt (embed-0.js), wird erkannt; Timeouts
@@ -267,7 +280,7 @@
   'use strict';
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-  const VERSION = '0.6.6';
+  const VERSION = '0.7.0';
   const K = { mode: 'ocafast4.mode', opts: 'ocafast4.opts', log: 'ocafast4.log', ui: 'ocafast4.ui', learn: 'ocafast4.learn', ver: 'ocafast5.ver', optsPrev: 'ocafast4.optsPrev', mcache: 'ocafast4.mcache' };
   const MODES = { off: 'Off (original OCA)', shadow: 'Measure only', compare: 'Compare (test)', on: 'On' };
   const now = () => W.performance.now();
@@ -288,15 +301,30 @@
   }
   const modeAtLoad = mode;
   const PROFILE_03 = { fast: true, fx: true, vis: true, d1: true, liText: false, c5: false, d2: false, contain: false, r1: false, r2: false, r3: false,
-    c6: false, c7: false, c8: false, c9: false, d3: false, c10: false, l1: false, s1: false, r4: false, k1: false, r5: false, n1: false, a1: false, p1: false, j1: false, j2: false, i1: false, b1: false, b2: false, b3: false, t1: false, o1: false, q1: false, t4: false, p2: false, i2: false };
-  const NEW_043 = { c6: true, c8: true, d3: true, c5: true, c9: false, c10: true, l1: true, s1: true, d2: true, r1: true, r4: false, c12: true, z1: true, c13: true, z2: true, r5: true, n1: true, a1: false, p1: false, j1: true, j2: true, i1: true, b1: false, b2: false, b3: true, t1: false, o1: false, q1: false, t4: true, p2: true, i2: true };
-  const RETIRED = ['liText', 'c7', 'r2', 'r3'];   // in 0.5 entfernt (ersetzt durch C10 bzw. wirkungslos)
+    c6: false, c7: false, c8: false, c9: false, d3: false, c10: false, l1: false, s1: false, r4: false, k1: false, r5: false, n1: false, a1: false, p1: false, j1: false, j2: false, i1: false, b1: false, b2: false, b3: false, t1: false, o1: false, q1: false, t4: false, p2: false, i2: false, w1: false };
+  const NEW_043 = { c6: true, c8: true, d3: true, c5: true, c9: false, c10: true, l1: true, s1: true, d2: true, r1: true, r4: true, c12: true, z1: true, c13: true, z2: true, r5: true, n1: true, a1: false, p1: false, j1: true, j2: true, i1: true, b1: true, b2: true, b3: true, t1: true, o1: true, q1: true, t4: true, p2: true, i2: true, contain: true, k1: true, w1: true };
+  const RETIRED = ['liText', 'c7', 'r2', 'r3'];
+  const EXP_KEYS = ['r4', 'contain', 'c9', 'k1', 't1', 'o1', 'q1', 'b1', 'b2', 'w1'];   // Gruppe „Experimental“   // in 0.5 entfernt (ersetzt durch C10 bzw. wirkungslos)
   const SAFE_KEYS = ['fast', 'fx', 'vis', 'd1', 'c6', 'c8', 'c10', 's1', 'p1', 'a1', 'b3'];
   const opts = Object.assign({}, PROFILE_03, NEW_043, GM_getValue(K.opts, {}));
   RETIRED.forEach((k) => { opts[k] = false; });
   Object.keys(NEW_043).forEach((k) => { if (GM_getValue(K.opts, {})[k] === undefined) opts[k] = NEW_043[k]; });
   if (!GM_getValue('ocafast5.mig059', false)) {               // 0.5.9: Profiler standardmäßig aus, alter C7-Speicher leer
     opts.p1 = false; GM_setValue(K.opts, opts); GM_setValue(K.mcache, null); GM_setValue('ocafast5.mig059', true);
+  }
+  if (!GM_getValue('ocafast5.mig070', false)) {               // 0.7.0: Experimental standardmäßig an (außer C9)
+    EXP_KEYS.forEach((k) => { opts[k] = k !== 'c9'; });
+    GM_setValue(K.opts, opts); GM_setValue('ocafast5.mig070', true);
+    migNote = (migNote ? migNote + ' ' : '') + 'OCA Fast 0.7.0: experimental switches are now on (except C9). Reload the page (F5) once.';
+  }
+  const w1Load = mode !== 'off' && !!opts.w1;          // W1 wirkt ab Seitenstart (F5)
+  // Minimal-Profil: alle Schalter außer „Experimental“, Profiler P1/P2 aus
+  function minProfile() {
+    const o = {};
+    Object.keys(opts).forEach((k) => { o[k] = false; });
+    SWITCHES.forEach(([g, list]) => list.forEach(([k]) => { o[k] = g !== 'Experimental' && k !== 'p1' && k !== 'p2'; }));
+    RETIRED.forEach((k) => { o[k] = false; });
+    return o;
   }
 
   const avail = {}; const availWhy = {};
@@ -341,7 +369,7 @@
       c10Runs: 0, c10Lis: 0, c10ReadMs: 0, c12Hit: 0, c12Miss: 0, c12Skipped: 0, z1Deferred: 0, z1Flushed: 0, z1Ms: 0, c13Fast: 0, z2Fast: 0, r1MapFallback: 0, r5: 0, r5Fallback: 0, r5Reasons: {}, r5Ms: [], r5Fields: 0, n1Merged: 0, layoutProf: {}, profMs: 0, a1Collapsed: 0, cbLate: {}, l1Skipped: {}, l1Restored: 0, l1Ran: {}, s1Skipped: 0, s1Ran: 0,
       r4Capable: 0, r4Reasons: {}, r4: 0, r4Fallback: 0, r4Ms: [], r4PaintMs: [], loaf: 0, server: {},
       srvCalls: [], clicks: {}, k1Deferred: 0, priceExtVisible: null,
-      t4Hit: 0, t4Store: 0, timerProf: {}, slowTimers: 0, i2Skipped: 0, j2Learned: 0, r5Extra: 0, net: {}, netCalls: [], netSync: 0, netSyncMs: 0, netProto: {}, t1Hit: 0, t1Store: 0, o1Marked: 0, q1Deferred: 0, q1MaxWait: 0, b1Skipped: 0, b3Runs: 0, b3Dropped: 0, b3Ms: 0, j1Fast: 0, j1Real: 0, j1Blocked: 0, j1Keys: 0, j2Fast: 0, j2Real: 0, i1Deferred: 0, i1MaxWait: 0, b1Deferred: 0, b2: false, inputs: [], inputAgg: {},
+      t4Hit: 0, t4Store: 0, timerProf: {}, slowTimers: 0, i2Skipped: 0, j2Learned: 0, r5Extra: 0, net: {}, netCalls: [], netSync: 0, netSyncMs: 0, netProto: {}, t1Hit: 0, t1Store: 0, o1Marked: 0, q1Deferred: 0, q1MaxWait: 0, b1Skipped: 0, b3Runs: 0, b3Dropped: 0, b3Ms: 0, j1Fast: 0, j1Real: 0, j1Blocked: 0, j1Keys: 0, j2Fast: 0, j2Real: 0, i1Deferred: 0, i1MaxWait: 0, b1Deferred: 0, b2: false, b1Idle: 0, b1Raf: 0, b1Mo: 0, w1Blocked: 0, w1Urls: [], w1Errors: 0, inputs: [], inputAgg: {},
   });
   const stats = Object.assign(freshStats(), (S && S.stats) || {});
   const events = (S && S.events) || [];
@@ -394,7 +422,7 @@
     if (saveTimer) return;
     saveTimer = ST(() => { saveTimer = null; RIC(() => flushNow(), { timeout: 2000 }); }, 2000);
   }
-  const OPT_LABEL = { fast: 'F', fx: 'C1', liText: 'C2', vis: 'C3', contain: 'C4', c5: 'C5', c6: 'C6', c7: 'C7', c8: 'C8', c9: 'C9', c10: 'C10', c12: 'C12', c13: 'C13', z1: 'Z1', z2: 'Z2', r5: 'R5', n1: 'N1', a1: 'A1', p1: 'P1', j1: 'J1', j2: 'J2', i1: 'I1', b1: 'B1', b2: 'B2', b3: 'B3', t1: 'T1', o1: 'O1', q1: 'Q1', t4: 'T4', p2: 'P2', i2: 'I2', d1: 'D1', d2: 'D2', d3: 'D3', l1: 'L1', s1: 'S1', r1: 'R1', r2: 'R2', r3: 'R3', r4: 'R4', k1: 'K1' };
+  const OPT_LABEL = { fast: 'F', fx: 'C1', liText: 'C2', vis: 'C3', contain: 'C4', c5: 'C5', c6: 'C6', c7: 'C7', c8: 'C8', c9: 'C9', c10: 'C10', c12: 'C12', c13: 'C13', z1: 'Z1', z2: 'Z2', r5: 'R5', n1: 'N1', a1: 'A1', p1: 'P1', j1: 'J1', j2: 'J2', i1: 'I1', b1: 'B1', b2: 'B2', w1: 'W1', b3: 'B3', t1: 'T1', o1: 'O1', q1: 'Q1', t4: 'T4', p2: 'P2', i2: 'I2', d1: 'D1', d2: 'D2', d3: 'D3', l1: 'L1', s1: 'S1', r1: 'R1', r2: 'R2', r3: 'R3', r4: 'R4', k1: 'K1' };
   let keyCache = null;
   function invalidateKey() { keyCache = null; }
   const optsKey = () => keyCache || (keyCache = (mode === 'on'
@@ -618,7 +646,7 @@
     setAvail('n1', true, ''); setAvail('p1', true, '');
     setAvail('a1', have.showHideSection === 'local', 'showHideSection nicht lokal');
     setAvail('z2', true, '');
-    ['j1', 'j2', 'i1', 'b1', 'b2'].forEach((k) => setAvail(k, true, ''));
+    ['j1', 'j2', 'i1', 'b1', 'b2', 'w1'].forEach((k) => setAvail(k, true, ''));
     ['t1', 'o1', 'q1', 't4', 'p2', 'i2'].forEach((k) => setAvail(k, true, ''));
     setAvail('b3', p9Done > 0, 'Toggle-Handler (wrapFnWithBlock) nicht gefunden');
     setAvail('l1', ['loadTAA', 'loadCost', 'loadPrice', 'loadleadtime', 'loadCarbonFootprint'].some((n) => have[n] === 'local'), 'Loader nicht lokal');
@@ -1524,6 +1552,7 @@
   W.addEventListener('error', (ev) => {
     try {
       const st = String(ev.error && ev.error.stack || ev.message || '');
+      if (w1Load && /whatfix|_wfx|wfx_|\bwfx\b/i.test(st + ' ' + (ev.message || ''))) { stats.w1Errors++; if (stats.w1Errors <= 10) logEvent({ decision: 'w1-error', error: st.slice(0, 400) }); return; }
       if (!/oca-fast|__ocaFast|__ocaO_|__ocaOrig/.test(st + (ev.filename || ''))) return;
       stats.jsErrors++; logEvent({ decision: 'js-error', error: st.slice(0, 800) });
     } catch (e) { /* ignore */ }
@@ -2677,7 +2706,7 @@
     {
       const wt = Object.entries(stats.timerProf).filter(([k]) => B1_RX.test(k));
       const wn = Object.entries(stats.net).filter(([k]) => /^(tip|launcher|beacon|collect|get_seen_counters|v2)\//.test(k));
-      if (wt.length || wn.length) {
+      if (wt.length || wn.length || stats.w1Blocked) {
         const tN = wt.reduce((x, [, a]) => x + a.n, 0), tMs = wt.reduce((x, [, a]) => x + a.total, 0), tMax = wt.reduce((x, [, a]) => Math.max(x, a.max), 0);
         const nN = wn.reduce((x, [, a]) => x + a.n, 0), nB = wn.reduce((x, [, a]) => x + a.bytes, 0);
         const waits = (stats.inputs || []).filter((x) => x.waitMs >= 200);
@@ -2685,6 +2714,7 @@
           '- Timer-Callbacks ab 50 ms: ' + tN + ', zusammen ' + Math.round(tMs / 1000) + ' s Hauptthread-Blockierung, längster ' + Math.round(tMax) + ' ms',
           '- Netzwerk-Anfragen (Tips, Launcher, Zähler, Analytics): ' + nN + ', ' + Math.round(nB / 1024) + ' KB',
           '- Eingaben mit ≥ 200 ms Wartezeit vor der Verarbeitung: ' + waits.length + (waits.length ? ', längste ' + Math.round(Math.max(...waits.map((x) => x.waitMs))) + ' ms' : ''),
+          '- OCA Fast W1 (Whatfix blockiert): ' + (w1Load ? 'an, ' + stats.w1Blocked + ' Ladeversuche/Anfragen verworfen, ' + stats.w1Errors + ' Fehler' : 'aus'),
           '- Vorschlag: Whatfix-Polling drosseln bzw. nur bei Bedarf laden; Tip-Dateien (bis ~1 MB) zwischenspeichern.');
       }
     }
@@ -3018,7 +3048,7 @@
     ['Experimental', [['r4', 'Structural changes without full reload'], ['contain', 'CSS containment for item tables'],
       ['c9', 'No auto-scroll to ad-hoc section (changes behaviour)'], ['k1', 'Send telemetry during idle time'],
       ['t1', 'Cache lead time / catalog data for 10 min'], ['o1', 'Highlight the clicked row until the server answers'], ['q1', 'Queue background requests behind clicks'],
-      ['b1', 'Pause Whatfix help overlay while you work'], ['b2', 'Bypass New Relic timer wrapper (reload page)']]],
+      ['w1', 'Block Whatfix help overlay completely (reload page)'], ['b1', 'Throttle Whatfix (timers, animation frames, DOM observers)'], ['b2', 'Bypass New Relic timer wrapper (reload page)']]],
   ];
   const STATUS_EN = (s) => {
     if (!s) return '';
@@ -3081,7 +3111,7 @@
     <div class="st" id="lstat"></div>
     <details id="adv"><summary>Advanced settings</summary>
       ${SWITCHES.map(([g, list]) => `<fieldset><legend>${g}</legend>${list.map(([k, l]) => `<label class="c" id="l_${k}"><input type="checkbox" id="o_${k}"> ${l}<span class="na-t" id="n_${k}"></span></label>`).join('')}</fieldset>`).join('')}
-      <div class="row"><button type="button" id="p03" title="Only the safest switches">Minimal (safe) profile</button><button type="button" id="prev">Restore previous settings</button></div>
+      <div class="row"><button type="button" id="p03" title="All switches except Experimental; profilers off">Minimal profile</button><button type="button" id="prev">Restore previous settings</button></div>
     </details>
     <details id="diag"><summary>Diagnostics &amp; feedback</summary>
       <div class="st" style="margin:4px 0">Running into a problem? Download the log and the report and send them to the maintainer.</div>
@@ -3116,15 +3146,15 @@
         opts[k] = e.target.checked; invalidateKey();
         let note = null;
         if (k === 'd2' && opts.d2 && !opts.d1) note = 'This switch only works together with “Prevent duplicate event handlers”.';
-        if (/^(p1|b2)$/.test(k)) note = 'Reload the page (F5) for this change to take effect.';
+        if (/^(p1|b2|w1)$/.test(k)) note = 'Reload the page (F5) for this change to take effect.';
         GM_setValue(K.opts, opts); applyAll(); logEvent({ decision: 'switch', key: OPT_LABEL[k], on: opts[k] }); refreshPanel(note);
       });
     }));
     const setRecommended = () => { Object.assign(opts, PROFILE_03, NEW_043); RETIRED.forEach((k) => { opts[k] = false; }); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); syncBoxes(); };
     $('rec').addEventListener('click', () => { setRecommended(); logEvent({ decision: 'profile', name: 'recommended' }); refreshPanel('Recommended settings restored.'); });
     $('p03').addEventListener('click', () => {
-      Object.assign(opts, PROFILE_03); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); syncBoxes();
-      logEvent({ decision: 'profile', name: 'wie 0.3' }); refreshPanel('Minimal (safe) profile set.');
+      Object.assign(opts, minProfile()); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); syncBoxes();
+      logEvent({ decision: 'profile', name: 'minimal' }); refreshPanel('Minimal profile set (all except Experimental). Reload the page (F5).');
     });
     $('exp').addEventListener('click', () => { flushNow(); download('oca-fast-log-' + stamp() + '.json', exportData()); });
     $('rep').addEventListener('click', () => {
@@ -3270,6 +3300,8 @@
     if (stats.j2Fast || stats.j2Real) rows.push(['J2 dropdown fast / real', stats.j2Fast + ' / ' + stats.j2Real]);
     if (stats.i1Deferred) rows.push(['I1 deferred work (max wait)', stats.i1Deferred + ' (' + Math.round(stats.i1MaxWait) + ' ms)']);
     if (stats.b1Deferred || stats.b1Skipped || stats.b2) rows.push(['B1 Whatfix deferred / skipped · B2 active', stats.b1Deferred + ' / ' + stats.b1Skipped + ' · ' + (stats.b2 ? 'yes' : 'no')]);
+    if (stats.b1Idle || stats.b1Raf || stats.b1Mo) rows.push(['B1 idle runs / rAF deferred / observer batches', stats.b1Idle + ' / ' + stats.b1Raf + ' / ' + stats.b1Mo]);
+    if (w1Load || stats.w1Blocked) rows.push(['W1 Whatfix blocked / errors', stats.w1Blocked + ' / ' + stats.w1Errors + (w1Load ? '' : ' (off)')]);
     if (stats.r5Items) rows.push(['R5 item lists rebuilt without reload', stats.r5Items]);
     { const ia = Object.entries(stats.inputAgg).sort((a, b) => b[1].max - a[1].max)[0]; if (ia) rows.push(['Slowest input', ia[0].slice(0, 40) + ' max ' + Math.round(ia[1].max) + ' ms (Ø ' + Math.round(ia[1].dur / ia[1].n) + ')']); }
     if (stats.c6Fast) rows.push(['C6 arrows without animation', stats.c6Fast]);
@@ -3288,7 +3320,7 @@
     GM_registerMenuCommand('OCA Fast: Check for updates', () => checkUpdate(true));
     GM_registerMenuCommand('OCA Fast: WICKED logo on/off', () => setLogo(!logoCfg.on));
     GM_registerMenuCommand('OCA Fast: Recommended settings', () => { Object.assign(opts, PROFILE_03, NEW_043); RETIRED.forEach((k) => { opts[k] = false; }); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); if (ui && ui.syncBoxes) ui.syncBoxes(); refreshPanel('Recommended settings restored.'); });
-    GM_registerMenuCommand('OCA Fast: Minimal (safe) profile', () => { Object.assign(opts, PROFILE_03); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); if (ui && ui.syncBoxes) ui.syncBoxes(); refreshPanel('Minimal (safe) profile set.'); });
+    GM_registerMenuCommand('OCA Fast: Minimal profile', () => { Object.assign(opts, minProfile()); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); if (ui && ui.syncBoxes) ui.syncBoxes(); refreshPanel('Minimal profile set (all except Experimental). Reload the page (F5).'); });
   } catch (e) { /* ignore */ }
 
   // ---------------------------------------------------------------------------
@@ -3460,6 +3492,54 @@
 
   // B1: Whatfix-Timer erst nach 1,5 s ohne Eingabe; B2: native Timer statt New-Relic-Hülle
   const B1_RX = /whatfix|wfx|embed-0\.js/i;
+  // W1: Whatfix gar nicht erst laden (Schalter wirkt nach F5) und seine Anfragen verwerfen
+  const W1_SRC_RX = /whatfix|\/wfx[\/._-]|embed-0\.js|embed\.nocache\.js/i;
+  const W1_NET_RX = /whatfix/i;
+  function w1Note(url, how) {
+    stats.w1Blocked++;
+    const u = String(url || '').slice(0, 200);
+    if (stats.w1Urls.length < 30 && stats.w1Urls.indexOf(u) < 0) { stats.w1Urls.push(u); logEvent({ decision: 'w1-blocked', how, url: u }); }
+  }
+  function w1Node(n) {
+    if (!n || n.nodeType !== 1) return false;
+    const t = n.tagName;
+    if (t === 'SCRIPT') return W1_SRC_RX.test(n.src || n.getAttribute('src') || '');
+    if (t === 'IFRAME') return W1_NET_RX.test(n.src || n.getAttribute('src') || '');
+    return false;
+  }
+  const w1NetBlock = (url) => act('w1') && W1_NET_RX.test(String(url || ''));
+  (function w1Install() {
+    if (!w1Load) return;
+    try {
+      const NP = W.Node.prototype, EP = W.Element.prototype;
+      const oA = NP.appendChild, oI = NP.insertBefore, oR = NP.replaceChild;
+      NP.appendChild = function (n) { if (w1Node(n)) { w1Note(n.src, 'appendChild'); return n; } return oA.apply(this, arguments); };
+      NP.insertBefore = function (n) { if (w1Node(n)) { w1Note(n.src, 'insertBefore'); return n; } return oI.apply(this, arguments); };
+      NP.replaceChild = function (n) { if (w1Node(n)) { w1Note(n.src, 'replaceChild'); return arguments[1]; } return oR.apply(this, arguments); };
+      ['append', 'prepend', 'after', 'before'].forEach((k) => {
+        const P = k === 'after' || k === 'before' ? (W.Element.prototype) : EP;
+        const o = P[k]; if (typeof o !== 'function') return;
+        P[k] = function () {
+          let hit = false;
+          for (let i = 0; i < arguments.length; i++) if (w1Node(arguments[i])) { hit = true; break; }
+          if (!hit) return o.apply(this, arguments);
+          const a = Array.prototype.filter.call(arguments, (n) => { if (w1Node(n)) { w1Note(n.src, k); return false; } return true; });
+          return o.apply(this, a);
+        };
+      });
+      // Parser-Skripte im HTML: vor der Ausführung entschärfen (nur bis DOMContentLoaded, danach greifen die Hooks oben)
+      const mo = new W.MutationObserver((recs) => {
+        for (const r of recs) for (const n of r.addedNodes) if (w1Node(n)) { try { n.type = 'javascript/blocked'; n.remove(); } catch (e) { /* ignore */ } w1Note(n.src, 'parser'); }
+      });
+      mo.observe(W.document.documentElement || W.document, { childList: true, subtree: true });
+      const stop = () => ST(() => mo.disconnect(), 0);
+      if (W.document.readyState === 'loading') W.document.addEventListener('DOMContentLoaded', stop, { once: true }); else stop();
+      if (W.navigator && typeof W.navigator.sendBeacon === 'function') {
+        const oB = W.navigator.sendBeacon;
+        W.navigator.sendBeacon = function (url) { if (w1NetBlock(url)) { w1Note(url, 'beacon'); return true; } return oB.apply(this, arguments); };
+      }
+    } catch (e) { logEvent({ decision: 'w1-error', error: 'install: ' + String(e && e.message || e).slice(0, 200) }); }
+  })();
   function wrapTimers() {
     const cur = W.setTimeout;
     if (cur.__ocaB) return true;
@@ -3467,7 +3547,7 @@
     if (opts.b2 && mode !== 'off') {
       stats.b2 = true;
       W.clearTimeout = NATIVE.clearTimeout; W.clearInterval = NATIVE.clearInterval;
-      if (NATIVE.rAF) W.requestAnimationFrame = NATIVE.rAF;
+      if (NATIVE.rAF) W.requestAnimationFrame = p2Raf || NATIVE.rAF;
     }
     const st = function () { return base.st.apply(W, arguments); };
     const si = function () { return base.si.apply(W, arguments); };
@@ -3642,6 +3722,7 @@
         XP.addEventListener = function (t, f) { try { if (typeof f === 'function') { const L = this.__ocaL || (this.__ocaL = {}); (L[t] = L[t] || []).push(f); } } catch (e) { /* ignore */ } return oAdd.apply(this, arguments); };
         XP.send = function (body) {
           const n = this.__ocaN;
+          if (n && mode !== 'off' && w1NetBlock(n.url)) { w1Note(n.url, 'xhr'); return undefined; }
           if (n && mode !== 'off') {
             // T4: Template aus dem Cache
             const tu = n.verb === 'GET' ? t4Url(n.url) : null;
@@ -3687,6 +3768,7 @@
         const wf = function (input, init) {
           if (mode === 'off') return of.apply(this, arguments);
           const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (w1NetBlock(url)) { w1Note(url, 'fetch'); return W.Promise.reject(new TypeError('blocked by OCA Fast W1')); }
           let hdr = null;
           try { const h = init && init.headers; if (h) hdr = typeof h.get === 'function' ? h.get('method_name') : (h.method_name || h['method-name'] || null); } catch (e) { /* ignore */ }
           const t0 = now(), click = !gsdMethod && inputActive(1500);
@@ -3739,19 +3821,30 @@
     } catch (e) { /* ignore */ }
   }
   // Timer-Hook (P2 Profiler + B1 Whatfix-Drossel), beide ohne F5 schaltbar
-  const B1_QUIET = 1500, B1_MAXWAIT = 10000;
+  const B1_QUIET = 3000, B1_MAXWAIT = 30000, B1_MIN_IV = 2000;
+  const b1Busy = () => inputActive(B1_QUIET) || !!cur || inFast > 0 || inReload > 0 || netClickInflight();
+  let p2Raf = null;
   (function timerHook() {
     if (mode === 'off') return;
     const oST = W.setTimeout, oSI = W.setInterval;
-    const wrapCb = (fn, err, kind, wfx) => function p2Wrap() {
+    const wrapCb = (fn, err, kind, wfx, iv) => function p2Wrap() {
       const self = this, args = arguments;
       const run = () => { const t = now(); try { return fn.apply(self, args); } finally { const d = now() - t; if (opts.p2 && d >= P2_MIN) p2Rec(err, d, kind); } };
-      if (wfx && act('b1') && inputActive(B1_QUIET)) {
-        if (kind === 'interval') { stats.b1Skipped++; return undefined; }
-        stats.b1Deferred++;
+      if (wfx && act('b1')) {
+        if (kind === 'interval') {
+          const t = now();
+          if (b1Busy() || t - iv.last < B1_MIN_IV) { stats.b1Skipped++; return undefined; }
+          iv.last = t;
+          return run();
+        }
         const t0 = now();
-        const retry = () => { if (inputActive(B1_QUIET) && now() - t0 < B1_MAXWAIT && act('b1')) NATIVE.setTimeout.call(W, retry, 250); else run(); };
-        NATIVE.setTimeout.call(W, retry, 250);
+        if (!b1Busy()) { stats.b1Idle++; RIC(() => run(), { timeout: 1000 }); return undefined; }
+        stats.b1Deferred++;
+        const retry = () => {
+          if (act('b1') && b1Busy() && now() - t0 < B1_MAXWAIT) { NATIVE.setTimeout.call(W, retry, 300); return; }
+          RIC(() => run(), { timeout: 1000 });
+        };
+        NATIVE.setTimeout.call(W, retry, 300);
         return undefined;
       }
       return run();
@@ -3762,11 +3855,53 @@
       const err = new Error();
       const wfx = needB1 && B1_RX.test(String(err.stack || ''));
       if (!needP2 && !wfx) return fn;
-      return wrapCb(fn, err, kind, wfx);
+      return wrapCb(fn, err, kind, wfx, kind === 'interval' ? { last: 0 } : null);
     };
     p2St = function (fn) { if (typeof fn !== 'function') return oST.apply(W, arguments); const a = Array.prototype.slice.call(arguments); a[0] = prep(fn, 'timeout'); return oST.apply(W, a); };
     p2Si = function (fn) { if (typeof fn !== 'function') return oSI.apply(W, arguments); const a = Array.prototype.slice.call(arguments); a[0] = prep(fn, 'interval'); return oSI.apply(W, a); };
     W.setTimeout = p2St; W.setInterval = p2Si;
+    // B1: requestAnimationFrame von Whatfix zurückstellen, solange gearbeitet wird
+    const oRAF = W.requestAnimationFrame;
+    if (typeof oRAF === 'function') {
+      p2Raf = function (fn) {
+        if (typeof fn !== 'function' || !act('b1')) return oRAF.apply(W, arguments);
+        if (!B1_RX.test(String(new Error().stack || ''))) return oRAF.apply(W, arguments);
+        const t0 = now();
+        const step = function (ts) {
+          if (act('b1') && b1Busy() && now() - t0 < B1_MAXWAIT) { stats.b1Raf++; oRAF.call(W, step); return undefined; }
+          return fn.call(this, ts);
+        };
+        return oRAF.call(W, step);
+      };
+      W.requestAnimationFrame = p2Raf;
+    }
+    // B1: MutationObserver von Whatfix bündeln (alle 300 ms, während Arbeit zurückgestellt)
+    const OMO = W.MutationObserver;
+    if (typeof OMO === 'function') {
+      const MO = function (cb) {
+        if (typeof cb !== 'function' || !B1_RX.test(String(new Error().stack || ''))) return new OMO(cb);
+        const st = { q: [], t0: 0, timer: false };
+        let self = null;
+        const pump = () => {
+          if (act('b1') && b1Busy() && now() - st.t0 < B1_MAXWAIT) { NATIVE.setTimeout.call(W, pump, 300); return; }
+          st.timer = false;
+          const recs = st.q; st.q = [];
+          if (recs.length) { try { cb.call(self, recs, self); } catch (e) { /* wie Original */ } }
+        };
+        self = new OMO(function (recs) {
+          if (!act('b1') && !st.q.length) return cb.call(self, recs, self);
+          if (!st.q.length) st.t0 = now();
+          for (let i = 0; i < recs.length; i++) st.q.push(recs[i]);
+          if (st.q.length > 5000) st.q.splice(0, st.q.length - 5000);
+          if (!st.timer) { st.timer = true; stats.b1Mo++; NATIVE.setTimeout.call(W, pump, 300); }
+          return undefined;
+        });
+        return self;
+      };
+      MO.prototype = OMO.prototype;
+      W.MutationObserver = MO;
+      if (W.WebKitMutationObserver) W.WebKitMutationObserver = MO;
+    }
   })();
 
   // Ein gemeinsamer Start-Timer: hängt alles ein, sobald es da ist, und beendet sich dann (max. 60 s)
