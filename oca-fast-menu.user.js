@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.10.3)
+// @name         OCA Fast Menu
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
-// @version      0.10.3
+// @version      0.10.4
 // @description  Makes the HPE OCA configuration menu faster: targeted menu updates instead of full reloads, fewer layout recalculations, faster dropdowns and section toggles. Runs locally in your browser.
 // @match        https://ngc-pro-oca-internal.its.hpecorp.net/oca/*
 // @run-at       document-start
@@ -19,6 +19,15 @@
 // ==/UserScript==
 
 /*
+ * CHANGELOG 0.10.4 – Updates ersetzen das installierte Skript
+ *  FIX  @name enthielt die Versionsnummer („… (v0.10.3)“). Tampermonkey erkennt ein Skript an @name + @namespace;
+ *       jede neue Version wurde daher als ZUSÄTZLICHES Skript installiert statt als Update. Ab jetzt fester Name
+ *       „OCA Fast Menu“ – Version nur noch in @version. Dieser Wechsel erzeugt einmalig noch ein neues Skript;
+ *       alte Einträge „OCA Fast Menu – … (v0.x)“ im Tampermonkey-Dashboard löschen.
+ *  NEW  Schutz gegen Doppelinstallation: Läuft im selben Tab schon eine OCA-Fast-Kopie, beendet sich diese Kopie
+ *       sofort (keine doppelten Hooks). Wird eine Kopie nach dieser gestartet (alte Versionen ohne Schutz), zeigt
+ *       OCA Fast oben einen roten Hinweis mit beiden Versionen.
+ *
  * CHANGELOG 0.10.3 (Grundlage: Log/Befundbericht 15.12. 13:43 mit 0.10.2, Screenshot Geisterfenster, JS-Sammlung 15.12. 14:23)
  *  FIX  Geisterfenster: Tooltips des Übersichtsbaums (jQuery UI .ui-tooltip.overview-tooltip, Inhalt per
  *       get_tooltip_content) und OCA-Tooltips (.kes-custom-tooltip) schließen nur über mouseleave bzw. jQuerys
@@ -412,7 +421,34 @@
   'use strict';
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-  const VERSION = '0.10.3';
+  const VERSION = '0.10.4';
+  // Doppelinstallation: läuft schon eine Kopie in diesem Tab, nichts tun und nur warnen
+  function dupWarn(text) {
+    const show = () => {
+      try {
+        if (W.document.getElementById('ocafast-dup')) return;
+        const d = W.document.createElement('div');
+        d.id = 'ocafast-dup';
+        d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#c62828;color:#fff;font:13px/1.4 system-ui,Segoe UI,Arial,sans-serif;padding:6px 12px;text-align:center';
+        d.textContent = text;
+        const x = W.document.createElement('button');
+        x.type = 'button'; x.textContent = '×'; x.setAttribute('aria-label', 'Close');
+        x.style.cssText = 'margin-left:12px;background:transparent;border:0;color:#fff;font-size:16px;cursor:pointer';
+        x.addEventListener('click', () => d.remove());
+        d.appendChild(x);
+        W.document.body.appendChild(d);
+      } catch (e) { /* nur Hinweis */ }
+    };
+    if (W.document.body) show(); else W.document.addEventListener('DOMContentLoaded', show, { once: true });
+  }
+  const DUP_TEXT = (a, b) => 'OCA Fast is installed more than once (' + a + ' and ' + b + '). Open the Tampermonkey dashboard, delete all old “OCA Fast Menu – … (v…)” entries and keep only “OCA Fast Menu”. Then reload (F5).';
+  if (W.__ocaFastInstance || W.__ocaFast) {
+    const other = (W.__ocaFastInstance && W.__ocaFastInstance.version) || (W.__ocaFast && W.__ocaFast.version) || '?';
+    try { W.__ocaFastDupes = (W.__ocaFastDupes || []).concat([VERSION]); } catch (e) { /* ignore */ }
+    dupWarn(DUP_TEXT(other, VERSION));
+    return;
+  }
+  W.__ocaFastInstance = { version: VERSION };
   const K = { mode: 'ocafast4.mode', opts: 'ocafast4.opts', log: 'ocafast4.log', ui: 'ocafast4.ui', learn: 'ocafast4.learn', ver: 'ocafast5.ver', optsPrev: 'ocafast4.optsPrev', mcache: 'ocafast4.mcache' };
   const MODES = { off: 'Off (original OCA)', shadow: 'Measure only', compare: 'Compare (test)', on: 'On' };
   const now = () => W.performance.now();
@@ -4603,6 +4639,20 @@
 
   // Start: Hooks erst jetzt (alle Deklarationen stehen)
   if (mode !== 'off') installHook(); else { patchStatus = 'aus (Original)'; utilsStatus = 'aus'; }
+  {
+    const mine = W.__ocaFast;
+    const dupCheck = () => {
+      try {
+        if (W.__ocaFast !== mine) {
+          const other = (W.__ocaFast && W.__ocaFast.version) || '?';
+          logEvent({ decision: 'duplicate-install', other });
+          dupWarn(DUP_TEXT(VERSION, other));
+        }
+      } catch (e) { /* ignore */ }
+    };
+    ST(dupCheck, 0);
+    if (W.document.readyState === 'loading') W.document.addEventListener('DOMContentLoaded', dupCheck, { once: true });
+  }
   if (W.document.readyState === 'loading') W.document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
   if (W.document.readyState === 'complete') startLogo(); else W.addEventListener('load', startLogo, { once: true });
   startUpdates();
