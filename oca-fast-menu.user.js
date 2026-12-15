@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.7.0)
+// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.8.0)
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
-// @version      0.7.0
+// @version      0.8.0
 // @description  Makes the HPE OCA configuration menu faster: targeted menu updates instead of full reloads, fewer layout recalculations, faster dropdowns and section toggles. Runs locally in your browser.
 // @match        https://ngc-pro-oca-internal.its.hpecorp.net/oca/*
 // @run-at       document-start
@@ -19,6 +19,38 @@
 // ==/UserScript==
 
 /*
+ * CHANGELOG 0.8.0 (Grundlage: Log/Befundbericht 14.12. 14:09 mit 0.7.0, JS-Sammlung 14.12. 14:30, Build oca_2026_12_12_20_11_34)
+ *  NEW  L2 Inhalt zugeklappter Abschnitte erst beim Aufklappen (experimentell, Standard an): Beim Neuaufbau
+ *       werden Auswahl- und Positionsmeldungen nur für offene Abschnitte erzeugt, die übrigen beim Aufklappen,
+ *       bei Suche oder „Alle aufklappen“. Log: showChoiceMessagesAll 879 ms im Reload, 31 von 32 Abschnitten zu.
+ *       HINWEIS: Das Rendern der Zeilen selbst wird noch nicht übersprungen – dafür werden die Templates
+ *       menu_widget / menu_widget_choice benötigt (Panel → Diagnostics → Template diagnostics).
+ *  NEW  R6 Neue Auswahl ohne Komplett-Reload (Standard an): Hatte eine Auswahl vorher keine Kopfzeile im Menü
+ *       (r1:no-live-header), wird sie per Template an der richtigen Stelle eingefügt. Rendert das Template nichts,
+ *       wird sie übersprungen (wie OCA). Log: 1 Reload 5,3 s / 9,9 s bis Anzeige.
+ *  NEW  Z3 Zähler ohne Stilberechnung beim Aufbau: counter_oca init setzt die Breite per jQuery .width() und
+ *       liest dabei den berechneten Stil (Log: 3 Zähler, 867 ms). Z3 setzt style.width direkt (wie Z2).
+ *  NEW  H1 jQuery-Sichtbarkeit auch für Elemente mit eindeutiger ID lernen (Signatur ohne ID, doppelte
+ *       Bestätigung, Stichprobe 2 %). Log: isHiddenWithinTree beim Abschnittsklick 454 ms.
+ *  NEW  U1 Übersichts-Widget (extended_overview_widget.update): Reiter ein-/ausblenden (handleExpertBOM,
+ *       handleShowPower, handleServices) und GreenLake-Status (set_info) nur, wenn sich die Flags oder die
+ *       Reiter geändert haben; scroll_dqe (Pin-Berechnung mit getBoundingClientRect) einmal pro Bild.
+ *       Log: handleShowPower 327 ms, set_info 229 ms, scroll_dqe 550 ms.
+ *  NEW  G1 BOM-Tabelle (ag-grid): handleSubNodeDisplay ruft onFilterChanged pro Unterposition auf, bei
+ *       domLayout:autoHeight jedes Mal Neuaufbau aller Zeilen -> innerhalb eines Zellklicks gebündelt (einmal am
+ *       Ende); Zeilenanimation aus. Log: onCellClicked bis 1,4 s, Klicks warteten bis 734 ms.
+ *  NEW  S2 Sprachdateien (*.properties, synchron geladen, 3x pro Seite) je OCA-Build zwischenspeichern;
+ *       Diagnose: Prüfsumme von get_catalog_data (Ereignis catalog-hash) als Grundlage für einen späteren Cache.
+ *  CHG  K1 log_kibana wartet zusätzlich, solange eine Klick-Anfrage läuft (max. 15 s).
+ *  CHG  B1-Hooks nur noch aktiv, wenn W1 aus ist oder trotzdem Whatfix-Code läuft (Stichprobe) – weniger
+ *       Eigenaufwand pro Timer. P1/P2 (Profiler) standardmäßig aus (einmalig auch für bestehende Einstellungen).
+ *  FIX  P1/P2: Code aus menu_widget/menu_utils (vom Add-on neu kompiliert) wurde bei der Zuordnung übersprungen
+ *       -> Layoutzeit landete beim Aufrufer (z. B. „extended_overview_widget.js:242“ = Menü-Update).
+ *  FIX  Netzwerk: method_name=undefined -> Methode aus dem Body (parm-JSON bzw. op) ermitteln.
+ *  FIX  Befundbericht: Antwortgrößen nicht mehr als „0 MB“; kein Whatfix-Vorschlag, wenn W1 blockiert.
+ *  NOTE N2 (get_lead_time vorziehen) nicht umgesetzt: gleiche Parameter bedient T1 bereits aus dem Cache,
+ *       geänderte Parameter (productNumbers) kommen erst mit der Antwort von get_config_info.
+ *
  * CHANGELOG 0.7.0 (Grundlage: Log/Befundbericht 14.12. 13:01 – Whatfix 491 langsame Timer, Σ 139 s, max 3,4 s;
  *                  B1 hat 767 Timer verschoben, die Callbacks liefen danach aber in voller Länge)
  *  NEW  W1 Whatfix komplett blockieren (experimentell, Standard an, F5): Whatfix-Skripte/-iframes werden nicht
@@ -280,7 +312,7 @@
   'use strict';
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-  const VERSION = '0.7.0';
+  const VERSION = '0.8.0';
   const K = { mode: 'ocafast4.mode', opts: 'ocafast4.opts', log: 'ocafast4.log', ui: 'ocafast4.ui', learn: 'ocafast4.learn', ver: 'ocafast5.ver', optsPrev: 'ocafast4.optsPrev', mcache: 'ocafast4.mcache' };
   const MODES = { off: 'Off (original OCA)', shadow: 'Measure only', compare: 'Compare (test)', on: 'On' };
   const now = () => W.performance.now();
@@ -301,10 +333,11 @@
   }
   const modeAtLoad = mode;
   const PROFILE_03 = { fast: true, fx: true, vis: true, d1: true, liText: false, c5: false, d2: false, contain: false, r1: false, r2: false, r3: false,
-    c6: false, c7: false, c8: false, c9: false, d3: false, c10: false, l1: false, s1: false, r4: false, k1: false, r5: false, n1: false, a1: false, p1: false, j1: false, j2: false, i1: false, b1: false, b2: false, b3: false, t1: false, o1: false, q1: false, t4: false, p2: false, i2: false, w1: false };
-  const NEW_043 = { c6: true, c8: true, d3: true, c5: true, c9: false, c10: true, l1: true, s1: true, d2: true, r1: true, r4: true, c12: true, z1: true, c13: true, z2: true, r5: true, n1: true, a1: false, p1: false, j1: true, j2: true, i1: true, b1: true, b2: true, b3: true, t1: true, o1: true, q1: true, t4: true, p2: true, i2: true, contain: true, k1: true, w1: true };
+    c6: false, c7: false, c8: false, c9: false, d3: false, c10: false, l1: false, s1: false, r4: false, k1: false, r5: false, n1: false, a1: false, p1: false, j1: false, j2: false, i1: false, b1: false, b2: false, b3: false, t1: false, o1: false, q1: false, t4: false, p2: false, i2: false, w1: false, l2: false, r6: false, z3: false, h1: false, u1: false, g1: false, s2: false };
+  const NEW_043 = { c6: true, c8: true, d3: true, c5: true, c9: false, c10: true, l1: true, s1: true, d2: true, r1: true, r4: true, c12: true, z1: true, c13: true, z2: true, r5: true, n1: true, a1: false, p1: false, j1: true, j2: true, i1: true, b1: true, b2: true, b3: true, t1: true, o1: true, q1: true, t4: true, p2: false, i2: true, contain: true, k1: true, w1: true, l2: true, r6: true, z3: true, h1: true, u1: true, g1: true, s2: true };
   const RETIRED = ['liText', 'c7', 'r2', 'r3'];
-  const EXP_KEYS = ['r4', 'contain', 'c9', 'k1', 't1', 'o1', 'q1', 'b1', 'b2', 'w1'];   // Gruppe „Experimental“   // in 0.5 entfernt (ersetzt durch C10 bzw. wirkungslos)
+  // RETIRED: in 0.5 entfernt (ersetzt durch C10 bzw. wirkungslos)
+  const EXP_KEYS = ['r4', 'contain', 'c9', 'k1', 't1', 'o1', 'q1', 'b1', 'b2', 'w1', 'l2', 'r6', 'z3', 'h1', 'u1', 'g1', 's2'];   // Gruppe „Experimental“
   const SAFE_KEYS = ['fast', 'fx', 'vis', 'd1', 'c6', 'c8', 'c10', 's1', 'p1', 'a1', 'b3'];
   const opts = Object.assign({}, PROFILE_03, NEW_043, GM_getValue(K.opts, {}));
   RETIRED.forEach((k) => { opts[k] = false; });
@@ -316,6 +349,11 @@
     EXP_KEYS.forEach((k) => { opts[k] = k !== 'c9'; });
     GM_setValue(K.opts, opts); GM_setValue('ocafast5.mig070', true);
     migNote = (migNote ? migNote + ' ' : '') + 'OCA Fast 0.7.0: experimental switches are now on (except C9). Reload the page (F5) once.';
+  }
+  if (!GM_getValue('ocafast5.mig080', false)) {               // 0.8.0: Profiler P1/P2 standardmäßig aus
+    opts.p1 = false; opts.p2 = false;
+    GM_setValue(K.opts, opts); GM_setValue('ocafast5.mig080', true);
+    migNote = (migNote ? migNote + ' ' : '') + 'OCA Fast 0.8.0: new switches L2, R6, Z3, H1, U1, G1, S2 are on; profilers P1/P2 are off. Reload the page (F5) once.';
   }
   const w1Load = mode !== 'off' && !!opts.w1;          // W1 wirkt ab Seitenstart (F5)
   // Minimal-Profil: alle Schalter außer „Experimental“, Profiler P1/P2 aus
@@ -369,7 +407,7 @@
       c10Runs: 0, c10Lis: 0, c10ReadMs: 0, c12Hit: 0, c12Miss: 0, c12Skipped: 0, z1Deferred: 0, z1Flushed: 0, z1Ms: 0, c13Fast: 0, z2Fast: 0, r1MapFallback: 0, r5: 0, r5Fallback: 0, r5Reasons: {}, r5Ms: [], r5Fields: 0, n1Merged: 0, layoutProf: {}, profMs: 0, a1Collapsed: 0, cbLate: {}, l1Skipped: {}, l1Restored: 0, l1Ran: {}, s1Skipped: 0, s1Ran: 0,
       r4Capable: 0, r4Reasons: {}, r4: 0, r4Fallback: 0, r4Ms: [], r4PaintMs: [], loaf: 0, server: {},
       srvCalls: [], clicks: {}, k1Deferred: 0, priceExtVisible: null,
-      t4Hit: 0, t4Store: 0, timerProf: {}, slowTimers: 0, i2Skipped: 0, j2Learned: 0, r5Extra: 0, net: {}, netCalls: [], netSync: 0, netSyncMs: 0, netProto: {}, t1Hit: 0, t1Store: 0, o1Marked: 0, q1Deferred: 0, q1MaxWait: 0, b1Skipped: 0, b3Runs: 0, b3Dropped: 0, b3Ms: 0, j1Fast: 0, j1Real: 0, j1Blocked: 0, j1Keys: 0, j2Fast: 0, j2Real: 0, i1Deferred: 0, i1MaxWait: 0, b1Deferred: 0, b2: false, b1Idle: 0, b1Raf: 0, b1Mo: 0, w1Blocked: 0, w1Urls: [], w1Errors: 0, inputs: [], inputAgg: {},
+      t4Hit: 0, t4Store: 0, timerProf: {}, slowTimers: 0, i2Skipped: 0, j2Learned: 0, r5Extra: 0, net: {}, netCalls: [], netSync: 0, netSyncMs: 0, netProto: {}, t1Hit: 0, t1Store: 0, o1Marked: 0, q1Deferred: 0, q1MaxWait: 0, b1Skipped: 0, b3Runs: 0, b3Dropped: 0, b3Ms: 0, j1Fast: 0, j1Real: 0, j1Blocked: 0, j1Keys: 0, j2Fast: 0, j2Real: 0, i1Deferred: 0, i1MaxWait: 0, b1Deferred: 0, b2: false, b1Idle: 0, b1Raf: 0, b1Mo: 0, w1Blocked: 0, w1Urls: [], w1Errors: 0, l2Deferred: 0, l2ItemsDeferred: 0, r6Inserted: 0, r6Skipped: 0, r6Fail: 0, z3Fast: 0, h1Fast: 0, h1Keys: 0, u1Skipped: 0, u1Ran: 0, u1GlscSkipped: 0, u1Scroll: 0, g1Clicks: 0, g1Batched: 0, g1Ms: 0, s2Hit: 0, s2Store: 0, k1Waited: 0, inputs: [], inputAgg: {},
   });
   const stats = Object.assign(freshStats(), (S && S.stats) || {});
   const events = (S && S.events) || [];
@@ -422,7 +460,7 @@
     if (saveTimer) return;
     saveTimer = ST(() => { saveTimer = null; RIC(() => flushNow(), { timeout: 2000 }); }, 2000);
   }
-  const OPT_LABEL = { fast: 'F', fx: 'C1', liText: 'C2', vis: 'C3', contain: 'C4', c5: 'C5', c6: 'C6', c7: 'C7', c8: 'C8', c9: 'C9', c10: 'C10', c12: 'C12', c13: 'C13', z1: 'Z1', z2: 'Z2', r5: 'R5', n1: 'N1', a1: 'A1', p1: 'P1', j1: 'J1', j2: 'J2', i1: 'I1', b1: 'B1', b2: 'B2', w1: 'W1', b3: 'B3', t1: 'T1', o1: 'O1', q1: 'Q1', t4: 'T4', p2: 'P2', i2: 'I2', d1: 'D1', d2: 'D2', d3: 'D3', l1: 'L1', s1: 'S1', r1: 'R1', r2: 'R2', r3: 'R3', r4: 'R4', k1: 'K1' };
+  const OPT_LABEL = { fast: 'F', fx: 'C1', liText: 'C2', vis: 'C3', contain: 'C4', c5: 'C5', c6: 'C6', c7: 'C7', c8: 'C8', c9: 'C9', c10: 'C10', c12: 'C12', c13: 'C13', z1: 'Z1', z2: 'Z2', r5: 'R5', n1: 'N1', a1: 'A1', p1: 'P1', j1: 'J1', j2: 'J2', i1: 'I1', b1: 'B1', b2: 'B2', w1: 'W1', b3: 'B3', t1: 'T1', o1: 'O1', q1: 'Q1', t4: 'T4', p2: 'P2', i2: 'I2', d1: 'D1', d2: 'D2', d3: 'D3', l1: 'L1', s1: 'S1', r1: 'R1', r2: 'R2', r3: 'R3', r4: 'R4', k1: 'K1', l2: 'L2', r6: 'R6', z3: 'Z3', h1: 'H1', u1: 'U1', g1: 'G1', s2: 'S2' };
   let keyCache = null;
   function invalidateKey() { keyCache = null; }
   const optsKey = () => keyCache || (keyCache = (mode === 'on'
@@ -646,7 +684,10 @@
     setAvail('n1', true, ''); setAvail('p1', true, '');
     setAvail('a1', have.showHideSection === 'local', 'showHideSection nicht lokal');
     setAvail('z2', true, '');
-    ['j1', 'j2', 'i1', 'b1', 'b2', 'w1'].forEach((k) => setAvail(k, true, ''));
+    ['j1', 'j2', 'i1', 'b1', 'b2', 'w1', 'z3', 'h1', 'g1', 's2'].forEach((k) => setAvail(k, true, ''));
+    setAvail('l2', L('showChoiceMessagesAll') && have.showHideSection === 'local', 'showChoiceMessagesAll/showHideSection nicht hookbar');
+    setAvail('r6', avail.r1 !== false, 'braucht R1');
+    setAvail('u1', eowStatus === 'aktiv', 'extended_overview_widget nicht gepatcht: ' + eowStatus);
     ['t1', 'o1', 'q1', 't4', 'p2', 'i2'].forEach((k) => setAvail(k, true, ''));
     setAvail('b3', p9Done > 0, 'Toggle-Handler (wrapFnWithBlock) nicht gefunden');
     setAvail('l1', ['loadTAA', 'loadCost', 'loadPrice', 'loadleadtime', 'loadCarbonFootprint'].some((n) => have[n] === 'local'), 'Loader nicht lokal');
@@ -676,12 +717,139 @@
     if (patchStatus.indexOf('wartet') === 0 && utilsStatus.indexOf('wartet') === 0) return;
     lastPatch = { at: new Date().toISOString(), page: W.location.pathname, patchStatus, patchNotes: patchNotes.slice(), utilsStatus, utilsNotes: utilsNotes.slice(),
       have: Object.assign({}, have), avail: Object.assign({}, avail), availWhy: Object.assign({}, availWhy), templateNames: templateNames.slice(),
-      ocaVersion: { menu_widget: mwHash, menu_utils: muHash } };
+      ocaVersion: { menu_widget: mwHash, menu_utils: muHash }, eowStatus };
     persist();
   }
 
+  // U1: extended_overview_widget (global wie menu_widget) beim Laden patchen
+  let eowStatus = 'wartet auf extended_overview_widget.js';
+  const u1 = { key: null, n: -1, first: null, snap: null, g: null };
+  function patchEow(src) {
+    let out = src, n = 0;
+    const A = 'handleExpertBOM(updateData);handleShowPower(updateData);handleServices(updateData);sessionStorage.removeItem("updateConfig")';
+    if (out.split(A).length === 2) { out = out.replace(A, 'if(!(window.__ocaFast&&window.__ocaFast.u1Skip(updateData,this))){handleExpertBOM(updateData);handleShowPower(updateData);handleServices(updateData)}sessionStorage.removeItem("updateConfig")'); n++; }
+    const B = 'updateNav(this);handleIsGLSCCompatible(updateData);';
+    if (out.split(B).length === 2) { out = out.replace(B, 'updateNav(this);if(!(window.__ocaFast&&window.__ocaFast.u1Glsc(updateData)))handleIsGLSCCompatible(updateData);'); n++; }
+    if (!n) throw new Error('Fundstellen nicht gefunden');
+    return { out, n };
+  }
+  function hookEow() {
+    if (Object.prototype.hasOwnProperty.call(W, 'extended_overview_widget')) { eowStatus = 'zu spät (F5)'; return; }
+    let cur;
+    try {
+      Object.defineProperty(W, 'extended_overview_widget', {
+        configurable: true, enumerable: true,
+        get() { return cur; },
+        set(fn) {
+          cur = fn;
+          if (typeof fn !== 'function' || fn.__ocaFast) return;
+          try {
+            const r = patchEow(Function.prototype.toString.call(fn));
+            const p = (0, W.eval)('(' + r.out + ')\n//# sourceURL=oca-fast/extended_overview_widget.patched.js');
+            if (typeof p !== 'function') throw new Error('Kompilierung ergab keine Funktion');
+            p.__ocaFast = true; cur = p; eowStatus = 'aktiv';
+            logEvent({ decision: 'u1-patch', edits: r.n });
+          } catch (e) { cur = fn; eowStatus = 'nicht aktiv: ' + String(e && e.message || e).slice(0, 120); logEvent({ decision: 'u1-patch', error: eowStatus }); }
+          computeAvail();
+        },
+      });
+    } catch (e) { eowStatus = 'Hook nicht möglich'; }
+  }
+  const u1Disp = (list) => Array.from(list).map((e) => e.style.display).join('|');
+  function u1Skip(ud) {
+    if (!act('u1') || !ud) return false;
+    const tabs = W.document.querySelectorAll('[aria-controls^="extended_overview_"]');
+    const key = JSON.stringify([ud.expertBOMEnabled, ud.isShowPowerEnabled, ud.isHideNoPowerTab, ud.servicesToRender]);
+    const first = tabs[0] || null;
+    const same = u1.key === key && u1.n === tabs.length && u1.first === first && !!first && first.isConnected && u1.snap === u1Disp(tabs);
+    u1.key = key; u1.n = tabs.length; u1.first = first;
+    if (same) { stats.u1Skipped++; return true; }
+    stats.u1Ran++;
+    Promise.resolve().then(() => { try { u1.snap = u1Disp(W.document.querySelectorAll('[aria-controls^="extended_overview_"]')); } catch (e) { u1.snap = null; } });
+    return false;
+  }
+  function u1Glsc(ud) {
+    if (!act('u1') || !ud) return false;
+    const d = W.document;
+    const el = d.getElementById('toolbar_glss_compatible_status'), lb = d.querySelector('.header-gliqcomp .header-label');
+    const key = JSON.stringify([ud.isGLSCConfig, ud.isGLSCCompatible, ud.isGLSCCompatibleMessages, ud.isGLSCEnabled, ud.isGLSCCheckEnabled, ud.isDynamicUIEnabled]);
+    const html = () => (el ? el.outerHTML + (el.nextElementSibling ? el.nextElementSibling.outerHTML : '') : '-') + '|' + (lb ? lb.innerHTML : '-');
+    const g = u1.g;
+    if (g && g.key === key && g.el === el && g.lb === lb && (!el || el.isConnected) && g.html === html()) { stats.u1GlscSkipped++; return true; }
+    u1.g = { key, el, lb, html: null };
+    const mine = u1.g;
+    Promise.resolve().then(() => { try { mine.html = html(); } catch (e) { mine.html = null; } });
+    return false;
+  }
+  // U1: scroll_dqe (getBoundingClientRect der Kopfleisten) höchstens einmal pro Bild
+  function wrapScrollDqe() {
+    const $ = W.jQuery;
+    if (!$ || !$.fn || typeof $.fn.scroll_dqe !== 'function') return false;
+    if ($.fn.scroll_dqe.__ocaU1) return true;
+    const o = $.fn.scroll_dqe; let pend = false;
+    const w = function () {
+      if (!act('u1') || arguments.length) return o.apply(this, arguments);
+      if (pend) { stats.u1Scroll++; return undefined; }
+      pend = true; const self = this;
+      RAF(() => { pend = false; try { o.call(self); } catch (e) { /* wie Original */ } });
+      return undefined;
+    };
+    w.__ocaU1 = true; $.fn.scroll_dqe = w;
+    return true;
+  }
+  // G1: ag-grid (BOM) – onFilterChanged innerhalb eines Zellklicks bündeln, keine Zeilenanimation
+  function g1Batch(api, self, args, f) {
+    if (!act('g1') || !api || typeof api.onFilterChanged !== 'function') return f.apply(self, args);
+    const of = api.onFilterChanged; let n = 0, last = [];
+    const stub = function () { n++; last = Array.prototype.slice.call(arguments); };
+    try { api.onFilterChanged = stub; } catch (e) { return f.apply(self, args); }
+    if (api.onFilterChanged !== stub) return f.apply(self, args);
+    const t = now();
+    try { return f.apply(self, args); }
+    finally {
+      try { api.onFilterChanged = of; } catch (e) { /* ignore */ }
+      if (n) { try { of.apply(api, last); } catch (e) { /* wie Original */ } stats.g1Batched += n - 1; }
+      stats.g1Clicks++; stats.g1Ms = r1(stats.g1Ms + now() - t);
+      const d = now() - t; if (d >= 300) logEvent({ decision: 'g1', ms: r1(d), filterCalls: n });
+    }
+  }
+  function g1WrapCb(o, k) {
+    const f = o && o[k];
+    if (typeof f !== 'function' || f.__ocaG1) return;
+    const w = function (p) { return g1Batch(p && p.api, this, arguments, f); };
+    w.__ocaG1 = true; o[k] = w;
+  }
+  function g1Prep(go) {
+    if (!go || typeof go !== 'object' || go.__ocaG1) return;
+    go.__ocaG1 = true;
+    if (go.animateRows === undefined) go.animateRows = false;
+    const defs = (list) => (list || []).forEach((d) => { if (!d) return; if (d.children) defs(d.children); g1WrapCb(d, 'onCellClicked'); });
+    defs(go.columnDefs);
+    g1WrapCb(go.defaultColDef, 'onCellClicked');
+    g1WrapCb(go, 'onCellClicked');
+  }
+  function g1Install(ag) {
+    if (!ag || (typeof ag !== 'object' && typeof ag !== 'function') || ag.__ocaG1) return;
+    try {
+      ['createGrid', 'Grid'].forEach((k) => {
+        const o = ag[k]; if (typeof o !== 'function') return;
+        if (k === 'createGrid') ag[k] = function (el, go) { try { if (act('g1')) g1Prep(go); } catch (e) { /* ignore */ } return o.apply(this, arguments); };
+      });
+      ag.__ocaG1 = true;
+    } catch (e) { /* ignore */ }
+  }
+  function hookAgGrid() {
+    if (mode === 'off') return;
+    if (Object.prototype.hasOwnProperty.call(W, 'agGrid')) { g1Install(W.agGrid); return; }
+    let cur;
+    try {
+      Object.defineProperty(W, 'agGrid', { configurable: true, enumerable: true, get() { return cur; }, set(v) { cur = v; try { g1Install(v); } catch (e) { /* ignore */ } } });
+    } catch (e) { /* ignore */ }
+  }
   function installHook() {
     hookUtils();
+    hookEow();
+    hookAgGrid();
     if (Object.prototype.hasOwnProperty.call(W, 'menu_widget')) { patchStatus = 'zu spät – menu_widget.js war schon geladen (F5)'; return; }
     let current;
     try {
@@ -1664,10 +1832,13 @@
           const self = this, a0 = Array.prototype.slice.call(arguments);
           k1Pass.add(params);
           const D = W.jQuery && W.jQuery.Deferred ? W.jQuery.Deferred() : null;
-          RIC(() => {
+          const tk = now();
+          const go = () => {
+            if (netClickInflight() && now() - tk < 15000) { stats.k1Waited++; NATIVE.setTimeout.call(W, go, 250); return; }
             try { const r = w.apply(self, a0); if (D) { if (r && typeof r.then === 'function') r.then(D.resolve, D.reject); else D.resolve(r); } }
             catch (e) { if (D) D.reject(e); } finally { k1Pass.delete(params); }
-          }, { timeout: 8000 });
+          };
+          RIC(go, { timeout: 8000 });
           return D ? D.promise() : undefined;
         }
         const t = now();
@@ -1741,7 +1912,16 @@
     const orig = FN.counter_oca;
     const SEL = { updateCurrentValue: '.counter_value_oca', updateMinValue: '.counter_min_value_oca', updateMaxValue: '.counter_max_value_oca' };
     const w = function (method, val) {
-      if (!act('z2') || typeof method !== 'string') return orig.apply(this, arguments);
+      if (typeof method !== 'string') {
+        if (!act('z3') || typeof FN.width !== 'function') return orig.apply(this, arguments);
+        const ow = FN.width;
+        FN.width = function (v) {
+          if (arguments.length === 1 && typeof v === 'string' && /^\d+(\.\d+)?%$/.test(v)) { for (let i = 0; i < this.length; i++) this[i].style.width = v; stats.z3Fast++; return this; }
+          return ow.apply(this, arguments);
+        };
+        try { return orig.apply(this, arguments); } finally { FN.width = ow; }
+      }
+      if (!act('z2')) return orig.apply(this, arguments);
       if (method === 'updateSliderPosition') {
         const pct = Math.max(0, Math.min(100, Math.round(val * 100))) + '%';
         this.find('.counter_position_oca').each(function () { try { W.jQuery(this).stop(true); } catch (e) { /* ignore */ } this.style.width = pct; });
@@ -1811,7 +1991,7 @@
       const wd = A.getWidgetData(self);
       r3.pendingMsg.clear(); r3.pendingItem.clear();
       r3.snap = null;
-      if (act('r3') && !fromServer && wd && wd.cp) { r3.snap = {}; wd.cp.sections.forEach((s) => { r3.snap[s.uid] = s.show !== false; }); }
+      if ((act('r3') || act('l2')) && !fromServer && wd && wd.cp) { r3.snap = {}; wd.cp.sections.forEach((s) => { r3.snap[s.uid] = s.show !== false; }); }
       let useR2 = act('r2') && !fromServer;
       if (useR2 && !Object.keys(learn.ws).length) { useR2 = false; stats.r2SkippedNoLearn++; }
       let prev = null, winX = 0, winY = 0, scTop = null, showAdHoc = true;
@@ -1851,7 +2031,7 @@
           const sc2 = W.document.querySelector('#menu_content > div.menu_table');
           if (sc2 && scTop != null) { sc2.scrollTop = scTop; ST(() => { const s3 = W.document.querySelector('#menu_content > div.menu_table'); if (s3) s3.scrollTop = scTop; }, 0); }
         }
-        r3ScheduleIdle();
+        if (!act('l2')) r3ScheduleIdle();
         l1.snap = null;
         schedulePriceCheck(self);
       }
@@ -1861,7 +2041,12 @@
         const self = args[0], wd = args[1]; const A = getApi();
         const coll = args.length > 2 && args[2] !== undefined ? args[2] : (A && A.collapsible ? A.collapsible() : true);
         const list = []; const map = wd.cp.uidToChoice;
-        for (const uid in map) if (map[uid]) list.push(map[uid]);
+        const lazy = act('l2') && r3.snap && inReload > 0;
+        for (const uid in map) {
+          const c = map[uid]; if (!c) continue;
+          if (lazy && c.section && r3.snap[c.section.uid] === false) { r3.pendingMsg.set(uid, { c, coll }); stats.l2Deferred++; continue; }
+          list.push(c);
+        }
         c10Render(list, coll);
         self.find('div.choice_status').hide();
         return undefined;
@@ -1884,7 +2069,7 @@
         const it = map[uid];
         if (!it) continue;
         const c = it.choice;
-        if (c && c.section && r3.snap[c.section.uid] === false) r3.pendingItem.set(c.uid, c); else A.showItemMessages(it);
+        if (c && c.section && r3.snap[c.section.uid] === false) { if (!r3.pendingItem.has(c.uid)) stats.l2ItemsDeferred++; r3.pendingItem.set(c.uid, c); } else A.showItemMessages(it);
       }
     },
     showHideSection(fn, th, args) { if (args[1] || args[4]) r3FlushSection(args[0]); return fn.apply(th, args); },
@@ -2105,6 +2290,21 @@
     return n;
   }
 
+  // R6: Einfügestelle für eine Auswahl ohne Kopfzeile (Reihenfolge wie im Modell)
+  function r6Locate(c, cp) {
+    const s = c.section; if (!s || !s.sectionElements) return null;
+    const els = s.sectionElements, j = els.indexOf(c); if (j < 0) return null;
+    const live = (x) => x && x !== c && x.header_tr && x.header_tr.isConnected;
+    for (let k = j + 1; k < els.length; k++) if (live(els[k])) { const h = els[k].header_tr; return { rows: [], isNew: true, parent: h.parentNode, before: h, exemplar: blockOf(h).rows }; }
+    for (let k = j - 1; k >= 0; k--) if (live(els[k])) { const b = blockOf(els[k].header_tr); return { rows: [], isNew: true, parent: els[k].header_tr.parentNode, before: b.next, exemplar: b.rows }; }
+    const sh = s.header_tr && s.header_tr.isConnected ? s.header_tr : W.document.getElementById('section_header_' + s.uid);
+    if (!sh || !sh.parentNode) return null;
+    let n = sh.nextElementSibling;
+    while (n && !(BOUND(n) && n.id !== 'section_msg_' + s.uid && n.id !== 'error_section_msg_' + s.uid)) n = n.nextElementSibling;
+    let ex = null;
+    for (const u in cp.uidToChoice) { const x = cp.uidToChoice[u]; if (live(x)) { ex = blockOf(x.header_tr).rows; break; } }
+    return { rows: [], isNew: true, parent: sh.parentNode, before: n, exemplar: ex || [] };
+  }
   function r1Rebuild(self, choices, API) {
     const $ = W.jQuery;
     const wd = API.getWidgetData(self), cp = wd.cp;
@@ -2116,10 +2316,17 @@
     if (!W.maui || !W.maui.template) return { reason: 'no-template' };
     const st = {};
     const step = (k, t) => { const d = now() - t; st[k] = r1((st[k] || 0) + d); recStep('r1:' + k, d); };
-    const lives = [];
+    let lives = [];
+    choices = choices.slice();
     for (const c of choices) {
-      if (!c.header_tr || !c.header_tr.isConnected) return { reason: 'no-live-header' };
-      lives.push(blockOf(c.header_tr));
+      if (c.header_tr && c.header_tr.isConnected) { lives.push(blockOf(c.header_tr)); continue; }
+      const loc = act('r6') ? r6Locate(c, cp) : null;
+      if (!loc) {
+        stats.r6Fail++;
+        logEvent({ decision: 'r6', ok: false, choice: c.uid, items: (c.items || []).length, visible: c.visible, sectionOpen: c.section ? c.section.show : null, sectionHeader: !!(c.section && c.section.header_tr && c.section.header_tr.isConnected) });
+        return { reason: 'no-live-header' };
+      }
+      lives.push(loc);
     }
     const extraColCount = options.show_extra_columns ? Math.max(cp.extraColCount, 2) : 2;
     let t = now();
@@ -2134,7 +2341,7 @@
     step('render', t);
     t = now();
     const doc = W.document.implementation.createHTMLDocument('oca-fast-r1');
-    const fresh = [];
+    const fresh = [], keep = [];
     let chars = 0;
     for (let i = 0; i < choices.length; i++) {
       chars += htmls[i].length;
@@ -2142,29 +2349,33 @@
       const tbl = doc.createElement('table'); tbl.appendChild(tb); doc.body.appendChild(tbl);
       tb.innerHTML = htmls[i];
       const rows = Array.from(tb.children);
-      if (!rows.length) return { reason: 'choice-not-rendered' };
-      if (rows[0].id !== choices[i].header_tr.id) return { reason: 'header-mismatch' };
+      if (!rows.length) { if (lives[i].isNew) { stats.r6Skipped++; continue; } return { reason: 'choice-not-rendered' }; }
+      if (rows[0].id !== (lives[i].isNew ? 'choice_header_' + choices[i].uid : choices[i].header_tr.id)) return { reason: 'header-mismatch' };
       if (rows.slice(1).some(BOUND)) return { reason: 'unexpected-boundary' };
-      fresh.push(rows);
+      fresh.push(rows); keep.push(i);
     }
+    if (keep.length !== choices.length) { choices = keep.map((i) => choices[i]); lives = keep.map((i) => lives[i]); }
     step('parse', t);
     t = now();
-    const plans = fresh.map((rows, i) => planEvents(lives[i].rows, rows));
+    const plans = fresh.map((rows, i) => planEvents(lives[i].isNew ? (lives[i].exemplar || []) : lives[i].rows, rows));
     step('planEvents', t);
     const viewMore = [];
     lives.forEach((L) => L.rows.forEach((r) => r.querySelectorAll('.view-btn.view-btn-expanded').forEach((b) => { const f = b.getAttribute('for'); if (f) viewMore.push(f); })));
     t = now();
     if (act('l1')) { try { const rows = []; lives.forEach((L) => L.rows.forEach((r) => { if (r.classList.contains('item_tr')) rows.push(r); else r.querySelectorAll('.item_tr').forEach((x) => rows.push(x)); })); l1.snap = l1Take(rows, false); } catch (e) { l1.snap = null; } }
-    const newRowsAll = [];
-    for (let i = 0; i < choices.length; i++) {
+    const newRowsAll = new Array(choices.length);
+    // R6: neue Auswahlen zuerst einfügen (Anker sind noch die alten Zeilen), danach ersetzen
+    const order = choices.map((c, i) => i).sort((a, b) => (lives[b].isNew ? 1 : 0) - (lives[a].isNew ? 1 : 0));
+    for (const i of order) {
       const L = lives[i];
-      const parent = L.rows[0].parentNode;
+      const parent = L.isNew ? L.parent : L.rows[0].parentNode;
+      const before = L.isNew ? (L.before && L.before.parentNode === parent ? L.before : null) : L.rows[0];
       const nodes = fresh[i].map((r) => W.document.adoptNode(r));
       const frag = W.document.createDocumentFragment();
       nodes.forEach((n) => frag.appendChild(n));
-      parent.insertBefore(frag, L.rows[0]);
-      L.rows.forEach((r) => r.remove());
-      newRowsAll.push(nodes);
+      parent.insertBefore(frag, before);
+      if (L.isNew) stats.r6Inserted++; else L.rows.forEach((r) => r.remove());
+      newRowsAll[i] = nodes;
       (choices[i].items || []).forEach((it) => { it.tr_detail = null; });
     }
     if (l1.snap) l1.snap.rows = [].concat(...newRowsAll.map((ns) => [].concat(...ns.map((n) => (n.classList.contains('item_tr') && !n.classList.contains('adhoc_item_tr') ? [n] : Array.from(n.querySelectorAll('.item_tr:not(.adhoc_item_tr)')))))));
@@ -2542,7 +2753,9 @@
     },
     timed(name, fn) { const t = now(); try { return fn(); } finally { recStep(name, now() - t); } },
 
+    u1Skip, u1Glsc,
     onUpdate(updateData) {
+      if (act('u1')) wrapScrollDqe();
       const c = { t0: now(), steps: {}, kind: updateData && updateData.refresh ? 'server-refresh' : null, opts: optsKey() };
       cur = c;
       if (updateData && updateData.refresh) { stats.updates++; stats.serverRefresh++; }
@@ -2650,7 +2863,7 @@
     blockOf, planEvents, applyEventOps, r1Rebuild, collectKeys, refilterAll, getApi, c5Predict, learn, stats, d2, r3, d1reg, have, avail, availWhy, opts,
     events, flushNow, watchdog, perfGuard, mcache, c10Render, wrapCounters, dcache, modelOnlyHandlers, r5Convert, r5Pre, d3Run, deltaHas, report, verCheck,
     get patchNotes() { return patchNotes; }, get utilsNotes() { return utilsNotes; }, get patchStatus() { return patchStatus; }, get utilsStatus() { return utilsStatus; },
-    get templateNames() { return templateNames; }, get lastMenuData() { return lastMenuData; }, get lastPatch() { return lastPatch; } };
+    get templateNames() { return templateNames; }, get eowStatus() { return eowStatus; }, u1, g1Prep, get lastMenuData() { return lastMenuData; }, get lastPatch() { return lastPatch; } };
 
   // ---------------------------------------------------------------------------
   // 9b. Befundbericht fürs OCA-Team
@@ -2715,7 +2928,7 @@
           '- Netzwerk-Anfragen (Tips, Launcher, Zähler, Analytics): ' + nN + ', ' + Math.round(nB / 1024) + ' KB',
           '- Eingaben mit ≥ 200 ms Wartezeit vor der Verarbeitung: ' + waits.length + (waits.length ? ', längste ' + Math.round(Math.max(...waits.map((x) => x.waitMs))) + ' ms' : ''),
           '- OCA Fast W1 (Whatfix blockiert): ' + (w1Load ? 'an, ' + stats.w1Blocked + ' Ladeversuche/Anfragen verworfen, ' + stats.w1Errors + ' Fehler' : 'aus'),
-          '- Vorschlag: Whatfix-Polling drosseln bzw. nur bei Bedarf laden; Tip-Dateien (bis ~1 MB) zwischenspeichern.');
+          w1Load && stats.w1Blocked ? '- Whatfix wird in diesem Browser durch W1 nicht geladen.' : '- Vorschlag: Whatfix-Polling drosseln bzw. nur bei Bedarf laden; Tip-Dateien (bis ~1 MB) zwischenspeichern.');
       }
     }
     L.push('', 'Messwerte stammen aus dem Add-on-Protokoll dieses Browsers (inkl. Add-on-Optimierungen, sofern aktiv). Keine Konfigurationsdaten enthalten.');
@@ -3048,7 +3261,9 @@
     ['Experimental', [['r4', 'Structural changes without full reload'], ['contain', 'CSS containment for item tables'],
       ['c9', 'No auto-scroll to ad-hoc section (changes behaviour)'], ['k1', 'Send telemetry during idle time'],
       ['t1', 'Cache lead time / catalog data for 10 min'], ['o1', 'Highlight the clicked row until the server answers'], ['q1', 'Queue background requests behind clicks'],
-      ['w1', 'Block Whatfix help overlay completely (reload page)'], ['b1', 'Throttle Whatfix (timers, animation frames, DOM observers)'], ['b2', 'Bypass New Relic timer wrapper (reload page)']]],
+      ['l2', 'Build content of collapsed sections when opened'], ['r6', 'Insert new choices without full reload'], ['z3', 'Counters without style recalculation on build'],
+      ['h1', 'Learn visibility for elements with unique IDs'], ['u1', 'Overview widget: skip unchanged tab/status updates'], ['g1', 'BOM grid: one refresh per click, no row animation'],
+      ['s2', 'Cache language files per OCA release'], ['w1', 'Block Whatfix help overlay completely (reload page)'], ['b1', 'Throttle Whatfix (timers, animation frames, DOM observers)'], ['b2', 'Bypass New Relic timer wrapper (reload page)']]],
   ];
   const STATUS_EN = (s) => {
     if (!s) return '';
@@ -3303,6 +3518,14 @@
     if (stats.b1Idle || stats.b1Raf || stats.b1Mo) rows.push(['B1 idle runs / rAF deferred / observer batches', stats.b1Idle + ' / ' + stats.b1Raf + ' / ' + stats.b1Mo]);
     if (w1Load || stats.w1Blocked) rows.push(['W1 Whatfix blocked / errors', stats.w1Blocked + ' / ' + stats.w1Errors + (w1Load ? '' : ' (off)')]);
     if (stats.r5Items) rows.push(['R5 item lists rebuilt without reload', stats.r5Items]);
+    if (stats.l2Deferred || stats.l2ItemsDeferred) rows.push(['L2 deferred choice / item messages', stats.l2Deferred + ' / ' + stats.l2ItemsDeferred]);
+    if (stats.r6Inserted || stats.r6Skipped || stats.r6Fail) rows.push(['R6 inserted / skipped / failed', stats.r6Inserted + ' / ' + stats.r6Skipped + ' / ' + stats.r6Fail]);
+    if (stats.z3Fast) rows.push(['Z3 counters built without style read', stats.z3Fast]);
+    if (stats.h1Fast) rows.push(['H1 visibility from learned signature', stats.h1Fast]);
+    if (stats.u1Skipped || stats.u1Ran || stats.u1GlscSkipped || stats.u1Scroll) rows.push(['U1 tabs skipped / run · status skipped · scroll merged', stats.u1Skipped + ' / ' + stats.u1Ran + ' · ' + stats.u1GlscSkipped + ' · ' + stats.u1Scroll]);
+    if (stats.g1Clicks) rows.push(['G1 grid clicks / refreshes saved / time', stats.g1Clicks + ' / ' + stats.g1Batched + ' / ' + Math.round(stats.g1Ms) + ' ms']);
+    if (stats.s2Hit || stats.s2Store) rows.push(['S2 language files from cache / stored', stats.s2Hit + ' / ' + stats.s2Store]);
+    if (stats.k1Waited) rows.push(['K1 telemetry waits behind clicks', stats.k1Waited]);
     { const ia = Object.entries(stats.inputAgg).sort((a, b) => b[1].max - a[1].max)[0]; if (ia) rows.push(['Slowest input', ia[0].slice(0, 40) + ' max ' + Math.round(ia[1].max) + ' ms (Ø ' + Math.round(ia[1].dur / ia[1].n) + ')']); }
     if (stats.c6Fast) rows.push(['C6 arrows without animation', stats.c6Fast]);
     if (stats.c8Skipped) rows.push(['C8 resize saved', stats.c8Skipped]);
@@ -3329,7 +3552,7 @@
   const PROF_MIN = 2;
   let profJq = false;
   let clickProf = null;
-  const SKIP_FRAME = /oca-fast|__ocaFast|__ocaProf|__ocaO_|userscript|tampermonkey|jquery[\w.-]*\.js|nrWrapper|newrelic|nr-loader|<anonymous>/i;
+  const SKIP_FRAME = /oca-fast-menu|__ocaFast|__ocaProf|userscript|tampermonkey|jquery[\w.-]*\.js|nrWrapper|newrelic|nr-loader|<anonymous>/i;
   function profWhere() {
     const st = String(new Error().stack || '').split('\n').slice(3);
     const out = [];
@@ -3340,7 +3563,7 @@
       out.push((m[1] || '(anonym)').replace(/^Object\./, '') + '@' + m[2] + ':' + m[3]);
       if (out.length >= 2) break;
     }
-    if (!out.length) for (const l of st) { if (/oca-fast|__ocaFast|__ocaO_|__ocaProf|\.get \[as |userscript|tampermonkey/i.test(l)) continue; const t = l.trim().replace(/^at\s+/, ''); if (t) { out.push(t.slice(0, 90)); break; } }
+    if (!out.length) for (const l of st) { if (/oca-fast-menu|__ocaFast|__ocaProf|\.get \[as |userscript|tampermonkey/i.test(l)) continue; const t = l.trim().replace(/^at\s+/, ''); if (t) { out.push(t.slice(0, 90)); break; } }
     return out.length ? out.join(' < ') : '(unbekannt)';
   }
   function profRec(api, ms) {
@@ -3393,9 +3616,9 @@
   // J1: gelernter Wert für jQuery.css(el, "display")
   const J1_VERIFY = 3, J1_CAP = 4000;
   const j1 = new Map();                  // key -> { v, n, bad }
-  function j1Key(el) {
+  function j1Key(el, noId) {
     const p = el.parentElement;
-    return el.tagName + '#' + (el.id || '') + '.' + (el.className && typeof el.className === 'string' ? el.className.trim().split(/\s+/).sort().join('.') : '') +
+    return el.tagName + '#' + (noId ? '' : (el.id || '')) + '.' + (el.className && typeof el.className === 'string' ? el.className.trim().split(/\s+/).sort().join('.') : '') +
       '|' + el.style.display + '|' + (p ? p.tagName + '.' + (typeof p.className === 'string' ? p.className.trim().split(/\s+/).sort().join('.') : '') : '-');
   }
   function wrapJqCss() {
@@ -3409,10 +3632,19 @@
       try { k = j1Key(elem); } catch (e) { return orig.apply(this, arguments); }
       const e = j1.get(k);
       if (e && !e.bad && e.n >= J1_VERIFY && Math.random() > 0.02) { stats.j1Fast++; return e.v; }
+      let gk = null, g = null;
+      if (act('h1') && elem.id) {
+        try { gk = 'g|' + j1Key(elem, true); g = j1.get(gk); } catch (x) { gk = null; }
+        if (g && !g.bad && g.n >= J1_VERIFY * 2 && !(e && e.bad) && Math.random() > 0.02) { stats.h1Fast++; return g.v; }
+      }
       const v = orig.apply(this, arguments);
       stats.j1Real++;
-      if (!e) { if (j1.size < J1_CAP) { j1.set(k, { v, n: 1, bad: false }); stats.j1Keys = j1.size; } }
-      else if (!e.bad) { if (e.v === v) e.n++; else { e.bad = true; stats.j1Blocked++; } }
+      const learnK = (key, x) => {
+        if (!key) return;
+        if (!x) { if (j1.size < J1_CAP) { j1.set(key, { v, n: 1, bad: false }); stats.j1Keys = j1.size; } }
+        else if (!x.bad) { if (x.v === v) x.n++; else { x.bad = true; stats.j1Blocked++; } }
+      };
+      learnK(k, e); learnK(gk, g);
       return v;
     };
     w.__ocaJ1 = true;
@@ -3586,10 +3818,23 @@
   const netIsH1 = () => { const p = stats.netProto; const h1 = p['http/1.1'] || 0, other = Object.keys(p).filter((k) => k !== 'http/1.1').reduce((a, k) => a + p[k], 0); return h1 > 0 && h1 >= other; };
   let lastClickNet = null;
   function netMethodOf(url, body, hdr) {
-    if (hdr) return hdr;
+    if (hdr && hdr !== 'undefined') return hdr;
     try {
       if (typeof body === 'string' && body) {
         const b = body.trim();
+        if (b[0] !== '{') {
+          let op = null;
+          for (const kv of b.split('&')) {
+            const i = kv.indexOf('='); if (i < 0) continue;
+            const k = kv.slice(0, i); let v;
+            if (k !== 'op' && k !== 'parm' && k !== 'method' && k !== 'method_name') continue;
+            try { v = decodeURIComponent(kv.slice(i + 1).replace(/\+/g, ' ')); } catch (e) { continue; }
+            if ((k === 'method' || k === 'method_name') && v && v !== 'undefined') return v.slice(0, 60);
+            if (k === 'op' && !op) op = v;
+            if (k === 'parm' && v[0] === '{') { try { const j = JSON.parse(v); if (j && j.method) return String(j.method).slice(0, 60); } catch (e) { /* ignore */ } }
+          }
+          if (op) return 'op=' + op.slice(0, 40) + (hdr === 'undefined' ? ' (method_name undefined)' : '');
+        }
         if (b[0] === '{') { const j = JSON.parse(b); const v = j.method_name || j.method || (j.params && j.params.method); if (v) return String(v); }
         const m = b.match(/(?:^|&)(?:method_name|method)=([^&]+)/); if (m) return decodeURIComponent(m[1]).slice(0, 60);
       } else if (body && typeof body.get === 'function') { const v = body.get('method_name') || body.get('method'); if (v) return String(v); }
@@ -3615,7 +3860,8 @@
   function NETCOMP() {
     let enc = 0, dec = 0;
     Object.values(stats.net).forEach((a) => { enc += a.encB || 0; dec += a.decB || 0; });
-    return dec ? ' · Antworten gesamt ' + Math.round(dec / 1048576) + ' MB entpackt, ' + Math.round(enc / 1048576) + ' MB übertragen' : '';
+    const f = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB');
+    return dec ? ' · Antworten mit Größenangabe: ' + f(dec) + ' entpackt, ' + f(enc) + ' übertragen' : '';
   }
   function netRecord(rec) {
     if (mode === 'off') return;
@@ -3665,7 +3911,9 @@
 
   // T4: Template-Cache (html/*.html) je OCA-Build. Neuer Build -> Cache leer.
   const T4_KEY = 'ocafast5.tplcache';
-  const T4_RX = /\/html\/[^/?#]+\.html(?:[?#]|$)/i;
+  const T4_RX = /\/html\/[^/?#]+\.html(?:[?#]|$)|\.properties(?:[?#]|$)/i;
+  const S2_RX = /\.properties(?:[?#]|$)/i;
+  const t4On = (tu) => (S2_RX.test(tu) ? act('s2') : act('t4'));
   let t4 = null, t4Dirty = false, t4Build = null;
   function t4BuildId() {
     if (t4Build !== null) return t4Build;
@@ -3726,11 +3974,11 @@
           if (n && mode !== 'off') {
             // T4: Template aus dem Cache
             const tu = n.verb === 'GET' ? t4Url(n.url) : null;
-            if (tu && act('t4')) {
+            if (tu && t4On(tu)) {
               const c = t4Load();
               const hit = c && c.e[tu];
               if (hit != null) {
-                n.abs = tu; stats.t4Hit++;
+                n.abs = tu; if (S2_RX.test(tu)) stats.s2Hit++; else stats.t4Hit++;
                 netRecord({ m: netMethodOf(n.url, null, null), at: new Date().toISOString().slice(11, 23), sync: n.sync, click: false, inflight: netInflight, ms: 0, status: 200, bytes: hit.length, cached: true });
                 t4Serve(this, hit, n.sync);
                 return undefined;
@@ -3751,8 +3999,13 @@
               try { const cl = xhr.getResponseHeader('content-length'); rec.bytes = cl ? +cl : (typeof text === 'string' ? text.length : 0);
                 const ce = xhr.getResponseHeader('content-encoding'); if (ce) rec.ce = ce;
                 if (cl && typeof text === 'string') { rec.enc = +cl; rec.dec = text.length; } } catch (e) { rec.bytes = rec.bytes || 0; }
-              if (tu && xhr.status === 200 && typeof text === 'string' && text.length < 200000 && act('t4')) {
-                const c = t4Load(); if (c) { c.e[tu] = text; t4Dirty = true; stats.t4Store++; NATIVE.setTimeout.call(W, t4Save, 2000); }
+              if (tu && xhr.status === 200 && typeof text === 'string' && text.length < (S2_RX.test(tu) ? 2000000 : 200000) && t4On(tu)) {
+                const c = t4Load(); if (c) { c.e[tu] = text; t4Dirty = true; if (S2_RX.test(tu)) stats.s2Store++; else stats.t4Store++; NATIVE.setTimeout.call(W, t4Save, 2000); }
+              }
+              if (m === 'get_catalog_data' && act('s2') && xhr.status === 200 && typeof text === 'string' && text.length > 100000) {
+                const req = typeof body === 'string' ? fnv(body.replace(/(^|&)(sessionId|windowId)=[^&]*/g, '')) : '?';
+                const txt = text;
+                RIC(() => { try { logEvent({ decision: 'catalog-hash', req, len: txt.length, hash: fnv(txt) }); } catch (e) { /* ignore */ } }, { timeout: 15000 });
               }
               if (click && act('o1') && !gsdMethod) NATIVE.setTimeout.call(W, o1Clear, 0);
               netRecord(rec);
@@ -3794,7 +4047,7 @@
   // P2: Timer-Profiler (vor New Relic eingehängt; Herkunft = Aufrufer von setTimeout/setInterval)
   const P2_MIN = 50;
   let p2St = null, p2Si = null, p2Logged = 0;
-  const P2_SKIP = /oca-fast|__ocaFast|p2Wrap|p2St|p2Si|nrWrapper|newrelic|nr-loader|js-agent|<anonymous>:\d+:\d+\)?$/i;
+  const P2_SKIP = /oca-fast-menu|__ocaFast|p2Wrap|p2St|p2Si|nrWrapper|newrelic|nr-loader|js-agent|<anonymous>:\d+:\d+\)?$/i;
   function p2Origin(err) {
     const st = String((err && err.stack) || '').split('\n').slice(1);
     const out = [];
@@ -3822,6 +4075,8 @@
   }
   // Timer-Hook (P2 Profiler + B1 Whatfix-Drossel), beide ohne F5 schaltbar
   const B1_QUIET = 3000, B1_MAXWAIT = 30000, B1_MIN_IV = 2000;
+  let wfxSeen = false, b1Sample = 0;
+  const b1Act = () => act('b1') && (!w1Load || wfxSeen);
   const b1Busy = () => inputActive(B1_QUIET) || !!cur || inFast > 0 || inReload > 0 || netClickInflight();
   let p2Raf = null;
   (function timerHook() {
@@ -3830,7 +4085,7 @@
     const wrapCb = (fn, err, kind, wfx, iv) => function p2Wrap() {
       const self = this, args = arguments;
       const run = () => { const t = now(); try { return fn.apply(self, args); } finally { const d = now() - t; if (opts.p2 && d >= P2_MIN) p2Rec(err, d, kind); } };
-      if (wfx && act('b1')) {
+      if (wfx && b1Act()) {
         if (kind === 'interval') {
           const t = now();
           if (b1Busy() || t - iv.last < B1_MIN_IV) { stats.b1Skipped++; return undefined; }
@@ -3850,7 +4105,10 @@
       return run();
     };
     const prep = (fn, kind) => {
-      const needP2 = !!opts.p2, needB1 = act('b1');
+      const needP2 = !!opts.p2, needB1 = b1Act();
+      if (!needB1 && !wfxSeen && w1Load && act('b1') && (++b1Sample % 50) === 0) {
+        if (B1_RX.test(String(new Error().stack || ''))) { wfxSeen = true; logEvent({ decision: 'w1-leak', note: 'Whatfix-Timer trotz W1 – B1 aktiv' }); }
+      }
       if (!needP2 && !needB1) return fn;
       const err = new Error();
       const wfx = needB1 && B1_RX.test(String(err.stack || ''));
@@ -3864,11 +4122,11 @@
     const oRAF = W.requestAnimationFrame;
     if (typeof oRAF === 'function') {
       p2Raf = function (fn) {
-        if (typeof fn !== 'function' || !act('b1')) return oRAF.apply(W, arguments);
+        if (typeof fn !== 'function' || !b1Act()) return oRAF.apply(W, arguments);
         if (!B1_RX.test(String(new Error().stack || ''))) return oRAF.apply(W, arguments);
         const t0 = now();
         const step = function (ts) {
-          if (act('b1') && b1Busy() && now() - t0 < B1_MAXWAIT) { stats.b1Raf++; oRAF.call(W, step); return undefined; }
+          if (b1Act() && b1Busy() && now() - t0 < B1_MAXWAIT) { stats.b1Raf++; oRAF.call(W, step); return undefined; }
           return fn.call(this, ts);
         };
         return oRAF.call(W, step);
@@ -3879,17 +4137,17 @@
     const OMO = W.MutationObserver;
     if (typeof OMO === 'function') {
       const MO = function (cb) {
-        if (typeof cb !== 'function' || !B1_RX.test(String(new Error().stack || ''))) return new OMO(cb);
+        if (typeof cb !== 'function' || (w1Load && !wfxSeen) || !B1_RX.test(String(new Error().stack || ''))) return new OMO(cb);
         const st = { q: [], t0: 0, timer: false };
         let self = null;
         const pump = () => {
-          if (act('b1') && b1Busy() && now() - st.t0 < B1_MAXWAIT) { NATIVE.setTimeout.call(W, pump, 300); return; }
+          if (b1Act() && b1Busy() && now() - st.t0 < B1_MAXWAIT) { NATIVE.setTimeout.call(W, pump, 300); return; }
           st.timer = false;
           const recs = st.q; st.q = [];
           if (recs.length) { try { cb.call(self, recs, self); } catch (e) { /* wie Original */ } }
         };
         self = new OMO(function (recs) {
-          if (!act('b1') && !st.q.length) return cb.call(self, recs, self);
+          if (!b1Act() && !st.q.length) return cb.call(self, recs, self);
           if (!st.q.length) st.t0 = now();
           for (let i = 0; i < recs.length; i++) st.q.push(recs[i]);
           if (st.q.length > 5000) st.q.splice(0, st.q.length - 5000);
@@ -3905,7 +4163,7 @@
   })();
 
   // Ein gemeinsamer Start-Timer: hängt alles ein, sobald es da ist, und beendet sich dann (max. 60 s)
-  const boot = { srv: false, z2: false, fx: false, jq: !profJq, j1: false, j2: false, tm: false };
+  const boot = { srv: false, z2: false, fx: false, jq: !profJq, j1: false, j2: false, tm: false, sd: false, ag: false };
   const bootTimer = SI(() => {
     if (mode === 'off') { clearInterval(bootTimer); return; }
     if (!boot.srv) boot.srv = wrapServer();
@@ -3915,6 +4173,8 @@
     if (!boot.j1) boot.j1 = wrapJqCss();
     if (!boot.j2) boot.j2 = wrapJqFind();
     if (!boot.tm && W.document.readyState === 'complete') boot.tm = wrapTimers();
+    if (!boot.sd) boot.sd = wrapScrollDqe();
+    if (!boot.ag && W.agGrid) { g1Install(W.agGrid); boot.ag = true; }
     if (boot.srv && boot.z2 && boot.fx && boot.jq && boot.j1 && boot.j2 && boot.tm) clearInterval(bootTimer);
   }, 250);
   ST(() => clearInterval(bootTimer), 60000);
