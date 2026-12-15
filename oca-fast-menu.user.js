@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OCA Fast Menu
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
-// @version      0.10.4
+// @version      0.10.5
 // @description  Makes the HPE OCA configuration menu faster: targeted menu updates instead of full reloads, fewer layout recalculations, faster dropdowns and section toggles. Runs locally in your browser.
 // @match        https://ngc-pro-oca-internal.its.hpecorp.net/oca/*
 // @run-at       document-start
@@ -19,6 +19,19 @@
 // ==/UserScript==
 
 /*
+ * CHANGELOG 0.10.5 (Grundlage: Log/Befundbericht 15.12. 15:40 mit 0.10.4)
+ *  CHG  Logo nur im Modus „On“. In „Off“, „Measure only“ und „Compare“ bleibt das HPE-Logo; Wechsel wirkt sofort.
+ *  NEW  L2 erweitert – zugeklappte Abschnitte werden erst beim Aufklappen neu gebaut: Betrifft ein Update Auswahlen
+ *       in zugeklappten Abschnitten, wird nur das Modell aktualisiert; die (versteckten) Zeilen werden neu gebaut,
+ *       sobald der Abschnitt aufgeklappt wird, bei Suche / „Alle aufklappen“, beim nächsten Neuaufbau dieser
+ *       Auswahl oder in Ruhepausen (≥ 2 s keine Eingabe, max. 4 Auswahlen je Schritt). Auswahlen mit neuer
+ *       Positionsliste (R5) und neu eingefügte Auswahlen werden immer sofort gebaut. Auswahlzähler und Pflichtzähler
+ *       rechnet OCA aus dem Modell (getSelectionCount/getMissingCount) – nicht betroffen.
+ *       Log 15:37:47: R1 über 67 Auswahlen 1.854 ms synchron / 3.735 ms bis Anzeige (planEvents 510, Meldungen 438,
+ *       Ersetzen 269, l1 124, Parsen 104, Rendern 82 ms).
+ *  NOTE Lese-Caches (V1–V3) NICHT gebaut: get_dqe_enabled lieferte ohne Änderung dazwischen eine andere Antwort,
+ *       get_tab_content wurde nur nach 21 Schreibanfragen wiederholt. Diagnose läuft weiter.
+ *
  * CHANGELOG 0.10.4 – Updates ersetzen das installierte Skript
  *  FIX  @name enthielt die Versionsnummer („… (v0.10.3)“). Tampermonkey erkennt ein Skript an @name + @namespace;
  *       jede neue Version wurde daher als ZUSÄTZLICHES Skript installiert statt als Update. Ab jetzt fester Name
@@ -421,7 +434,7 @@
   'use strict';
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-  const VERSION = '0.10.4';
+  const VERSION = '0.10.5';
   // Doppelinstallation: läuft schon eine Kopie in diesem Tab, nichts tun und nur warnen
   function dupWarn(text) {
     const show = () => {
@@ -2129,7 +2142,7 @@
       const A = getApi();
       if (!A || !self || !self[0]) return fn.apply(th, args);
       const wd = A.getWidgetData(self);
-      r3.pendingMsg.clear(); r3.pendingItem.clear();
+      r3.pendingMsg.clear(); r3.pendingItem.clear(); lz.q.clear();
       r3.snap = null;
       if ((act('r3') || act('l2')) && !fromServer && wd && wd.cp) { r3.snap = {}; wd.cp.sections.forEach((s) => { r3.snap[s.uid] = s.show !== false; }); }
       let useR2 = act('r2') && !fromServer;
@@ -2212,9 +2225,9 @@
         if (c && c.section && r3.snap[c.section.uid] === false) { if (!r3.pendingItem.has(c.uid)) stats.l2ItemsDeferred++; r3.pendingItem.set(c.uid, c); } else A.showItemMessages(it);
       }
     },
-    showHideSection(fn, th, args) { if (args[1] || args[4]) { r3FlushSection(args[0]); g5Flush((it) => it.sec === args[0]); } return fn.apply(th, args); },
+    showHideSection(fn, th, args) { if (args[1] || args[4]) { lzFlush((c) => c.section === args[0], 'expand'); r3FlushSection(args[0]); g5Flush((it) => it.sec === args[0]); } return fn.apply(th, args); },
     showHideChoice(fn, th, args) { if (args[1] !== false || args[4]) r3FlushChoice(args[0]); return fn.apply(th, args); },
-    searchInMenu(fn, th, args) { r3FlushAll(); g5Flush(); return fn.apply(th, args); },
+    searchInMenu(fn, th, args) { lzFlush(null, 'search'); r3FlushAll(); g5Flush(); return fn.apply(th, args); },
     // S1: searchAdHoc überspringen, wenn sich nichts geändert hat
     searchAdHoc(fn, th, args) {
       const self = args[0], txt = args[1];
@@ -2252,7 +2265,7 @@
       if (act('c9') && cur) { stats.c9Skipped++; return undefined; }
       return fn.apply(th, args);
     },
-    expandAll(fn, th, args) { r3FlushAll(); g5Flush(); return fn.apply(th, args); },
+    expandAll(fn, th, args) { lzFlush(null, 'expandAll'); r3FlushAll(); g5Flush(); return fn.apply(th, args); },
     // C8: process_showmore mehrfach im selben Ablauf -> erster sofort, Rest einmal am Ende (Ergebnis reihenfolgeunabhängig)
     process_showmore(fn, th, args) {
       if (!act('c8') || refRun) return fn.apply(th, args);
@@ -2455,6 +2468,58 @@
     for (const u in cp.uidToChoice) { const x = cp.uidToChoice[u]; if (live(x)) { ex = blockOf(x.header_tr).rows; break; } }
     return { rows: [], isNew: true, parent: sh.parentNode, before: n, exemplar: ex || [] };
   }
+  // L2: Auswahlen in zugeklappten Abschnitten erst beim Aufklappen / in Ruhepausen neu bauen
+  const lz = { q: new Map(), self: null, API: null, idle: false, busy: false };
+  function lzFlush(filter, why, limit) {
+    if (!lz.q.size || lz.busy || !lz.self || !lz.API) return 0;
+    const self = lz.self, API = lz.API;
+    let cp;
+    try { cp = API.getWidgetData(self).cp; } catch (e) { lz.q.clear(); return 0; }
+    const list = [];
+    for (const [uid, c] of lz.q) {
+      if (filter && !filter(c)) continue;
+      lz.q.delete(uid);
+      if (cp.uidToChoice[uid] !== c) continue;                 // Modell inzwischen ersetzt (Reload) -> nichts zu tun
+      list.push(c);
+      if (limit && list.length >= limit) break;
+    }
+    if (!list.length) return 0;
+    const t = now();
+    let res = 'error', rr = null;
+    lz.busy = true; inFast++;
+    try {
+      rr = r1Rebuild(self, list, API);
+      res = rr.ok ? fastFinish(self, { real: [] }, API, true) : 'r1:' + rr.reason;
+      if (res === 'fast' && rr.viewMore.length && API.has('restoreViewMore')) API.restoreViewMore(rr.viewMore);
+    } catch (e) { res = 'error'; logEvent({ decision: 'error', where: 'l2-flush', error: String(e && e.stack || e).slice(0, 600) }); }
+    finally { inFast--; lz.busy = false; }
+    const ms = r1(now() - t);
+    if (res !== 'fast') {
+      stats.lzFail = (stats.lzFail || 0) + 1; lz.q.clear();
+      logEvent({ decision: 'l2-flush', ok: false, why, reason: res, choices: list.length });
+      try { API.reload(self); } catch (e) { /* wie Original */ }
+      return list.length;
+    }
+    stats.lzFlushed = (stats.lzFlushed || 0) + list.length;
+    if (ms >= 150 || why !== 'idle') logEvent({ decision: 'l2-flush', ok: true, why, choices: list.length, ms, left: lz.q.size });
+    return list.length;
+  }
+  function lzIdle() { if (lz.idle || !lz.q.size) return; lz.idle = true; ST(lzTick, 2000); }
+  function lzTick() {
+    lz.idle = false;
+    if (!lz.q.size || mode === 'off') return;
+    let busy = cur || frame || inputActive(2000) || lz.busy;
+    try { busy = busy || wrInflight > 0 || ia.cnt > 0 || ia.q.length > 0 || !!(lz.API && lz.API.getWidgetData(lz.self).cp.searchTxt); } catch (e) { /* ignore */ }
+    if (busy) { lzIdle(); return; }
+    RIC(() => {
+      if (!inputActive(2000) && !cur && !frame) {
+        const first = lz.q.values().next().value;
+        const sec = first && first.section;
+        lzFlush((c) => c.section === sec, 'idle', 4);
+      }
+      if (lz.q.size) lzIdle();
+    }, { timeout: 3000 });
+  }
   // Event-Übernahme in Leerlaufzeit (zugeklappte Abschnitte)
   const g5 = { q: new Map(), idle: false };
   function g5Flush(filter) {
@@ -2475,6 +2540,7 @@
   W.addEventListener('pointerdown', (e) => { try { if (g5.q.size && e.target && e.target.closest && e.target.closest('#extended_overview_menu')) g5Flush(); } catch (x) { /* ignore */ } }, true);
   function r1Rebuild(self, choices, API) {
     if (g5.q.size) { const us = new Set(choices.map((c) => c && c.uid)); g5Flush((it, uid) => us.has(uid)); }
+    if (lz.q.size) choices.forEach((c) => { if (c && c.uid) lz.q.delete(c.uid); });
     const $ = W.jQuery;
     const wd = API.getWidgetData(self), cp = wd.cp;
     if (cp.searchTxt && cp.searchTxt.length) return { reason: 'search-active' };
@@ -2779,7 +2845,7 @@
             x.o[x.k] = x.v;
           });
           if (items) preErr = r5Pre(self, API);
-          r5Extra = { choices: uniq(r.extras.map((x) => x.ch)) }; stats.r5Extra += r.extras.length;
+          r5Extra = { choices: uniq(r.extras.map((x) => x.ch)), pre: new Set(r.extras.filter((x) => x.pre).map((x) => x.ch)) }; stats.r5Extra += r.extras.length;
         }
         if (preErr) {
           stats.r5--; stats.r5Fallback++; inc(stats.r5Reasons, 'positionen:' + preErr);
@@ -2841,7 +2907,17 @@
           an.choices.forEach((c) => { if (c.messages && API.has('preProcessMessages')) API.preProcessMessages(c.messages); });
           if (computeSelFlags(cp, API.getOptions(self))) res = 'fallback:addon_mode';
           else {
-            rr = r1Rebuild(self, an.choices, API);
+            let now1 = an.choices, lzN = 0;
+            if (mode === 'on' && act('l2')) {
+              now1 = [];
+              for (const c of an.choices) {
+                if (c && c.uid && c.section && c.section.show === false && c.header_tr && c.header_tr.isConnected && !(r5Extra && r5Extra.pre && r5Extra.pre.has(c))) { lz.q.set(c.uid, c); lzN++; }
+                else now1.push(c);
+              }
+              if (lzN) { lz.self = self; lz.API = API; stats.lzDeferred = (stats.lzDeferred || 0) + lzN; lzIdle(); }
+            }
+            rr = r1Rebuild(self, now1, API);
+            rr.lazy = lzN;
             res = rr.ok ? fastFinish(self, an, API, true) : 'r1:' + rr.reason;
           }
           if (res === 'fast' && rr.viewMore.length && API.has('restoreViewMore')) API.restoreViewMore(rr.viewMore);
@@ -2856,7 +2932,7 @@
         afterUpdate(API, showAdHoc);
         const ms = now() - t0;
         stats.r1++; stats.r1Ms.push(r1(ms));
-        const ev = { decision: mode === 'on' ? 'r1' : 'compare-r1', real: realSummary, noop: noopCount, choices: an.choices.length, syncMs: r1(ms), htmlChars: rr.htmlChars, r1Steps: rr.steps, events: rr.events };
+        const ev = { decision: mode === 'on' ? 'r1' : 'compare-r1', real: realSummary, noop: noopCount, choices: an.choices.length, deferredCollapsed: rr.lazy || 0, syncMs: r1(ms), htmlChars: rr.htmlChars, r1Steps: rr.steps, events: rr.events };
         if (mode === 'on') { afterPaint((t) => { ev.untilPaintMs = r1(t - t0); stats.r1PaintMs.push(ev.untilPaintMs); logEvent(ev); perfGuard(); }); return; }
         compareAgainstReference(self, API, my, ev, 'compare-r1');
         return;
@@ -3281,7 +3357,7 @@
   function restoreClip() { logo.unclip.forEach((u) => { try { u.a.style.overflow = u.ov; } catch (e) { /* ignore */ } }); logo.unclip = []; }
 
   function applyLogo() {
-    if (!logoCfg.on) return;
+    if (!logoCfg.on || mode !== 'on') return;
     try {
       if (logo.el && logo.el.isConnected) {
         if (logo.kind === 'img' && logo.el.getAttribute('src') !== LOGO_URL) { logo.el.removeAttribute('srcset'); logo.el.setAttribute('src', LOGO_URL); }
@@ -3361,7 +3437,7 @@
   // Suche nach dem Logo: nach 5 erfolglosen Versuchen erst wieder bei Seitenwechsel oder sichtbarem Tab
   const locKey = () => W.location.pathname + W.location.search + W.location.hash;
   function logoTick(force) {
-    if (!logoCfg.on || logo.picking) return;
+    if (!logoCfg.on || mode !== 'on' || logo.picking) return;
     const found = logo.el && logo.el.isConnected;
     if (!found) {
       const lk = locKey();
@@ -3558,6 +3634,7 @@
       mode = m; invalidateKey();
       applyAll();
       logEvent({ decision: 'mode', to: m });
+      try { if (m === 'on') { logo.miss = 0; logoTick(true); } else removeLogo(); } catch (x) { /* nur Optik */ }
       if (modeAtLoad === 'off' && m !== 'off') refreshPanel('Reload the page (F5) to activate OCA Fast.');
       else if (m === 'off') refreshPanel('OCA Fast is off. Reload the page (F5) to remove it completely.');
       else refreshPanel();
@@ -3646,7 +3723,7 @@
     if (panelNote) head += '<br><b>' + esc(panelNote) + '</b>';
     $('ps').innerHTML = head;
     $('o_logo').checked = !!logoCfg.on;
-    $('lstat').textContent = !logoCfg.on ? '' : logo.el ? '' : 'Logo position not found on this page.';
+    $('lstat').textContent = !logoCfg.on ? '' : mode !== 'on' ? 'Logo is only shown in mode “On”.' : logo.el ? '' : 'Logo position not found on this page.';
     SWITCHES.forEach(([, list]) => list.forEach(([k]) => {
       const ks = keysOf(k), na = ks.every((x) => avail[x] === false);
       $('l_' + k).classList.toggle('na', na);
@@ -3737,6 +3814,7 @@
     if (stats.k1Waited) rows.push(['K1 telemetry waits behind clicks', stats.k1Waited]);
     if (stats.a1Blocks || stats.a1Queued) rows.push(['A1 overlays avoided / clicks queued / held+replayed', (stats.a1Blocks || 0) + ' / ' + (stats.a1Queued || 0) + ' / ' + (stats.a1Held || 0) + '+' + (stats.a1Replayed || 0)]);
     if (stats.a1BusyMs && stats.a1BusyMs.length) rows.push(['A1 server busy per action (avg / max)', avg(stats.a1BusyMs) + ' / ' + Math.round(Math.max(...stats.a1BusyMs)) + ' ms']);
+    if (stats.lzDeferred) rows.push(['L2 collapsed choices deferred / built later / failed', stats.lzDeferred + ' / ' + (stats.lzFlushed || 0) + ' / ' + (stats.lzFail || 0) + (lz.q.size ? ' · waiting ' + lz.q.size : '')]);
     if (stats.g5Deferred) rows.push(['R1 event transfer deferred / done (collapsed sections)', stats.g5Deferred + ' / ' + (stats.g5Flushed || 0)]);
     if (stats.ghostRemoved) rows.push(['Stuck tooltips removed', stats.ghostRemoved]);
     if (stats.a1Dropped) rows.push(['A1 held clicks not replayed (target gone)', stats.a1Dropped]);
@@ -3759,7 +3837,7 @@
   }
 
   try {
-    GM_registerMenuCommand('OCA Fast: Turn off (original OCA after F5)', () => { GM_setValue(K.mode, 'off'); mode = 'off'; invalidateKey(); applyAll(); logEvent({ decision: 'notaus' }); flushNow(); refreshPanel('OCA Fast is off. Reload the page (F5) to remove it completely.'); });
+    GM_registerMenuCommand('OCA Fast: Turn off (original OCA after F5)', () => { GM_setValue(K.mode, 'off'); mode = 'off'; invalidateKey(); applyAll(); try { removeLogo(); } catch (x) { /* nur Optik */ } logEvent({ decision: 'notaus' }); flushNow(); refreshPanel('OCA Fast is off. Reload the page (F5) to remove it completely.'); });
     GM_registerMenuCommand('OCA Fast: Check for updates', () => checkUpdate(true));
     GM_registerMenuCommand('OCA Fast: WICKED logo on/off', () => setLogo(!logoCfg.on));
     GM_registerMenuCommand('OCA Fast: Recommended settings', () => { Object.assign(opts, PROFILE_03, NEW_043); RETIRED.forEach((k) => { opts[k] = false; }); ALWAYS.forEach((k) => { opts[k] = true; }); invalidateKey(); GM_setValue(K.opts, opts); applyAll(); if (ui && ui.syncBoxes) ui.syncBoxes(); refreshPanel('Recommended settings restored.'); });
