@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.10.2)
+// @name         OCA Fast Menu – Delta-Update, Teil-Neuaufbau, billigeres Reload (v0.10.3)
 // @namespace    https://ngc-pro-oca-internal.its.hpecorp.net/oca-fast
-// @version      0.10.2
+// @version      0.10.3
 // @description  Makes the HPE OCA configuration menu faster: targeted menu updates instead of full reloads, fewer layout recalculations, faster dropdowns and section toggles. Runs locally in your browser.
 // @match        https://ngc-pro-oca-internal.its.hpecorp.net/oca/*
 // @run-at       document-start
@@ -19,6 +19,30 @@
 // ==/UserScript==
 
 /*
+ * CHANGELOG 0.10.3 (Grundlage: Log/Befundbericht 15.12. 13:43 mit 0.10.2, Screenshot Geisterfenster, JS-Sammlung 15.12. 14:23)
+ *  FIX  Geisterfenster: Tooltips des Übersichtsbaums (jQuery UI .ui-tooltip.overview-tooltip, Inhalt per
+ *       get_tooltip_content) und OCA-Tooltips (.kes-custom-tooltip) schließen nur über mouseleave bzw. jQuerys
+ *       „remove“-Ereignis am Anker. Wird der Anker ohne jQuery ersetzt (Baum nach Update neu gebaut) oder kommt
+ *       mouseleave nie an (seit A1 kein Overlay, man hovert während OCA arbeitet), bleiben sie stehen. Neu (immer
+ *       aktiv): Tooltip wird entfernt, wenn weder Tooltip noch Anker unter der Maus sind (2 Prüfungen im Abstand
+ *       von 0,7 s, damit der Weg Anker -> Tooltip nicht stört) oder sofort bei einem Klick woanders.
+ *  FIX  A1 angehaltene Klicks gingen verloren (13:43: 3 angehalten, 0 ausgeführt): Ziel wurde inzwischen neu
+ *       gebaut (isConnected=false) und still verworfen. Jetzt: Ziel über ID bzw. ID des Containers + Position
+ *       neu suchen; nicht gefundene Klicks als a1-dropped im Log.
+ *  FIX  Befundbericht mit OCA Fast „aus“: Fundstellen „nicht geprüft“ statt „nicht gefunden“; W1/Whatfix nach
+ *       Messwerten der Sitzung statt nach dem aktuellen Modus; Hinweis, wenn beim Export ausgeschaltet.
+ *  PERF K1: log_kibana wartet zusätzlich, solange 4 oder mehr Anfragen offen sind (HTTP/1.1: 6 Verbindungen),
+ *       auch vor dem ersten Menü-Laden (vorher erst danach).
+ *  PERF C8: process_showmore (menu_utils, 100 Aufrufe Σ 549 ms) mehrfach im selben Ablauf -> erster Aufruf
+ *       sofort, weitere zu einem am Ende gebündelt (Ergebnis unabhängig von der Reihenfolge).
+ *  DIAG Leseanfragen (get_tab_content, get_section_detail, get_dqe_enabled, get_exception_request, get_catalog_data,
+ *       get_list_data, load_dialog, get_tooltip_content): Prüfsumme der Antwort in Leerlauf-Häppchen (> 2 Mio.
+ *       Zeichen: Stichprobe), Vergleich mit der letzten gleichen Anfrage und Zahl der Schreibanfragen dazwischen.
+ *       Ereignis rhash, Tabelle im Befundbericht. Grundlage für Lese-Caches. erp-Prüfsumme entfernt (geklärt).
+ *  NOTE V4 nicht umgesetzt: die beiden get_lead_time je Update haben unterschiedliche Parameter (Übersicht:
+ *       icon_id/key, Toolbar: productNumbers); gleiche Anfragen bedient T1 bereits. F4 (dqe-Templates) nicht
+ *       umgesetzt: Adressen liegen nicht vor.
+ *
  * CHANGELOG 0.10.2 (Grundlage: Log/Befundbericht 15.12. 03:47 mit 0.10.1, JS-Sammlung 15.12. 02:51, Basis 0.10.1)
  *  FIX  A1 verschluckte Klicks (49 angehalten, 4 ausgeführt): angehalten wurde bei JEDER Anfrage (auch Lesen,
  *       z. B. Services 22 s) und nur der letzte Klick gemerkt. Jetzt: anhalten nur, solange eine Schreibanfrage
@@ -388,7 +412,7 @@
   'use strict';
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-  const VERSION = '0.10.2';
+  const VERSION = '0.10.3';
   const K = { mode: 'ocafast4.mode', opts: 'ocafast4.opts', log: 'ocafast4.log', ui: 'ocafast4.ui', learn: 'ocafast4.learn', ver: 'ocafast5.ver', optsPrev: 'ocafast4.optsPrev', mcache: 'ocafast4.mcache' };
   const MODES = { off: 'Off (original OCA)', shadow: 'Measure only', compare: 'Compare (test)', on: 'On' };
   const now = () => W.performance.now();
@@ -1907,14 +1931,14 @@
             arguments[1] = cb;
           }
         }
-        if (m === 'log_kibana' && menuReady && act('k1') && !k1Pass.has(params)) {
+        if (m === 'log_kibana' && act('k1') && !k1Pass.has(params)) {
           stats.k1Deferred++;
           const self = this, a0 = Array.prototype.slice.call(arguments);
           k1Pass.add(params);
           const D = W.jQuery && W.jQuery.Deferred ? W.jQuery.Deferred() : null;
           const tk = now();
           const go = () => {
-            if (netClickInflight() && now() - tk < 15000) { stats.k1Waited++; NATIVE.setTimeout.call(W, go, 250); return; }
+            if ((netClickInflight() || netInflight >= 4) && now() - tk < 15000) { stats.k1Waited++; NATIVE.setTimeout.call(W, go, 250); return; }
             try { const r = w.apply(self, a0); if (D) { if (r && typeof r.then === 'function') r.then(D.resolve, D.reject); else D.resolve(r); } }
             catch (e) { if (D) D.reject(e); } finally { k1Pass.delete(params); }
           };
@@ -2056,6 +2080,13 @@
     }
   }
 
+  const psm = { ran: new Set(), pend: new Map(), sched: false };
+  function psmSchedule() { if (psm.sched) return; psm.sched = true; Promise.resolve().then(psmFlush); }
+  function psmFlush() {
+    psm.sched = false;
+    const list = Array.from(psm.pend.values()); psm.pend.clear(); psm.ran.clear();
+    for (const x of list) { const t = now(); try { x.fn.apply(x.th, x.args); } catch (e) { /* wie Original */ } recStep('process_showmore(gebündelt)', now() - t); }
+  }
   const HOOKS = {
     reload(fn, th, args) {
       const self = args[0], fromServer = args[1];
@@ -2186,6 +2217,15 @@
       return fn.apply(th, args);
     },
     expandAll(fn, th, args) { r3FlushAll(); g5Flush(); return fn.apply(th, args); },
+    // C8: process_showmore mehrfach im selben Ablauf -> erster sofort, Rest einmal am Ende (Ergebnis reihenfolgeunabhängig)
+    process_showmore(fn, th, args) {
+      if (!act('c8') || refRun) return fn.apply(th, args);
+      const k = args[0] && args[0][0] ? args[0][0] : 'doc';
+      if (!psm.ran.has(k)) { psm.ran.add(k); psmSchedule(); return fn.apply(th, args); }
+      if (!psm.pend.has(k)) psm.pend.set(k, { fn, th, args });
+      stats.f3Merged = (stats.f3Merged || 0) + 1;
+      return undefined;
+    },
     addDetail(fn, th, args) {
       if (!act('d2') || inReload > 0) return fn.apply(th, args);
       const els = Array.from(W.document.querySelectorAll('#section_header_adhoc_section, #error_section_msg_adhoc_section, .adhoc_column_titles'));
@@ -3005,9 +3045,10 @@
     const NV = Object.entries(stats.net).sort((a, b) => b[1].total - a[1].total).slice(0, 15);
     const L = ['# OCA Menü – Befundbericht (OCA Fast ' + VERSION + ')', '',
       '- Erstellt: ' + new Date().toISOString(), '- OCA-Code: menu_widget ' + (mwHash || '–') + ', menu_utils ' + (muHash || '–'),
+      (mode === 'off' ? '- Hinweis: OCA Fast war beim Export ausgeschaltet; Messwerte stammen aus der Zeit davor.\n' : '') +
       '- Messbasis: ' + stats.updates + ' Updates, ' + stats.slowCalls + ' langsame Aktionen, ' + stats.longTasks + ' Long Tasks', '',
       '| # | Befund | Fundstelle im aktuellen Code | Messwert | Vorschlag |', '|---:|---|---|---|---|'];
-    F.forEach((f, i) => L.push('| ' + (i + 1) + ' | ' + f[0] + ' | ' + (f[1] === '–' ? '–' : (has(f[1]) || 'nicht gefunden')) + ' | ' + f[2] + ' | ' + f[3] + ' |'));
+    F.forEach((f, i) => L.push('| ' + (i + 1) + ' | ' + f[0] + ' | ' + (f[1] === '–' ? '–' : (!mwSrc && !muSrc ? 'nicht geprüft (Menü-Code auf dieser Seite nicht geladen)' : (has(f[1]) || 'nicht gefunden'))) + ' | ' + f[2] + ' | ' + f[3] + ' |'));
     {
       const TP = Object.entries(stats.timerProf).sort((a, b) => b[1].total - a[1].total).slice(0, 12);
       if (TP.length) {
@@ -3030,8 +3071,8 @@
         L.push('', '## Whatfix (Hilfe-Overlay, embed-0.js)', '',
           '- Timer-Callbacks ab 50 ms: ' + tN + ', zusammen ' + Math.round(tMs / 1000) + ' s Hauptthread-Blockierung, längster ' + Math.round(tMax) + ' ms',
           '- Netzwerk-Anfragen (Tips, Launcher, Zähler, Analytics): ' + nN + ', ' + Math.round(nB / 1024) + ' KB',
-          '- OCA Fast W1 (Whatfix blockiert): ' + (w1Load ? 'an, ' + stats.w1Blocked + ' Ladeversuche/Anfragen verworfen, ' + stats.w1Errors + ' Fehler' : 'aus'),
-          w1Load && stats.w1Blocked ? '- Whatfix wird in diesem Browser durch W1 nicht geladen.' : '- Vorschlag: Whatfix-Polling drosseln bzw. nur bei Bedarf laden; Tip-Dateien (bis ~1 MB) zwischenspeichern.');
+          '- OCA Fast W1 (Whatfix blockiert): ' + (w1Load || stats.w1Blocked ? 'an, ' + stats.w1Blocked + ' Ladeversuche/Anfragen verworfen, ' + stats.w1Errors + ' Fehler' : 'aus'),
+          stats.w1Blocked ? '- Whatfix wird in diesem Browser durch W1 nicht geladen.' : '- Vorschlag: Whatfix-Polling drosseln bzw. nur bei Bedarf laden; Tip-Dateien (bis ~1 MB) zwischenspeichern.');
       }
     }
     {
@@ -3044,6 +3085,14 @@
           '- Interaktionen ab 200 ms bis zum nächsten Bild: ' + ix.length,
           '- davon ≥ 200 ms Wartezeit vor der Verarbeitung (Browser war beschäftigt): ' + waits.length + (waits.length ? ', längste ' + Math.round(Math.max(...waits.map((x) => x.waitMs))) + ' ms' : ''));
         Object.entries(byT).sort((a, b) => b[1].n - a[1].n).slice(0, 6).forEach(([t, a]) => L.push('  - ' + t + ': ' + a.n + '×, max ' + Math.round(a.max) + ' ms'));
+      }
+    }
+    {
+      const R = Object.entries(stats.rhash || {}).sort((a, b) => b[1].chars - a[1].chars);
+      if (R.length) {
+        L.push('', '## Leseanfragen: gleiche Anfrage -> gleiche Antwort? (Diagnose für Lese-Caches)', '',
+          '| Methode | Antworten | Ø Zeichen | wiederholt | davon gleich | ohne Änderung dazwischen: gleich / verschieden |', '|---|---:|---:|---:|---:|---|');
+        R.forEach(([k, a]) => L.push('| ' + k + ' | ' + a.n + ' | ' + Math.round(a.chars / a.n) + ' | ' + a.repeat + ' | ' + a.same + ' | ' + a.sameNoWrite + ' / ' + a.diffNoWrite + ' |'));
       }
     }
     L.push('', 'Messwerte stammen aus dem Add-on-Protokoll dieses Browsers (inkl. Add-on-Optimierungen, sofern aktiv). Keine Konfigurationsdaten enthalten.');
@@ -3378,7 +3427,7 @@
   const SWITCHES = [
     ['Core speed-ups', [['fast', 'Targeted updates instead of full menu reload'], ['g_part', 'Rebuild only affected choices (R1/R5/R6/L2)'],
       ['fx', 'Skip jQuery animations'], ['vis', 'Visibility checks without style recalculation'], ['c5', 'Group visibility without style recalculation'],
-      ['c6', 'Expand/collapse arrows without animation'], ['c8', 'Bundle resize calls'], ['c10', 'Render messages in batches'], ['c12', 'Remember message layout'],
+      ['c6', 'Expand/collapse arrows without animation'], ['c8', 'Bundle resize / show-more calls'], ['c10', 'Render messages in batches'], ['c12', 'Remember message layout'],
       ['s1', 'Skip ad-hoc search when unchanged'], ['d2', 'Rebuild ad-hoc section only when changed'], ['l1', 'Reuse price / TAA / lead-time columns'],
       ['g_cnt', 'Counters without animation / style reads (Z1/Z2/Z3/C13)']]],
     ['Input & page responsiveness', [['j1', 'Faster jQuery show/hide (learned)'], ['j2', 'Faster dropdown handling'], ['b3', 'Expand/collapse sections without page lock'],
@@ -3653,6 +3702,10 @@
     if (stats.a1Blocks || stats.a1Queued) rows.push(['A1 overlays avoided / clicks queued / held+replayed', (stats.a1Blocks || 0) + ' / ' + (stats.a1Queued || 0) + ' / ' + (stats.a1Held || 0) + '+' + (stats.a1Replayed || 0)]);
     if (stats.a1BusyMs && stats.a1BusyMs.length) rows.push(['A1 server busy per action (avg / max)', avg(stats.a1BusyMs) + ' / ' + Math.round(Math.max(...stats.a1BusyMs)) + ' ms']);
     if (stats.g5Deferred) rows.push(['R1 event transfer deferred / done (collapsed sections)', stats.g5Deferred + ' / ' + (stats.g5Flushed || 0)]);
+    if (stats.ghostRemoved) rows.push(['Stuck tooltips removed', stats.ghostRemoved]);
+    if (stats.a1Dropped) rows.push(['A1 held clicks not replayed (target gone)', stats.a1Dropped]);
+    if (stats.f3Merged) rows.push(['C8 show-more calls merged', stats.f3Merged]);
+    if (stats.rhash) rows.push(['Read requests repeated / same answer', Object.values(stats.rhash).reduce((x, a) => x + a.repeat, 0) + ' / ' + Object.values(stats.rhash).reduce((x, a) => x + a.same, 0)]);
     if (stats.w2Queued) rows.push(['Write lock: changes held until previous answer', stats.w2Queued]);
     if (stats.b4Deferred) rows.push(['B4 price refresh requested / sent', stats.b4Deferred + ' / ' + (stats.b4Sent || 0)]);
     if (stats.c14Fast || stats.c14Pop) rows.push(['C14 class animations skipped / fast popups', (stats.c14Fast || 0) + ' / ' + (stats.c14Pop || 0)]);
@@ -3905,7 +3958,45 @@
   const netClickInflight = () => netClickOpen > 0;
   const netIsH1 = () => { const p = stats.netProto; const h1 = p['http/1.1'] || 0, other = Object.keys(p).filter((k) => k !== 'http/1.1').reduce((a, k) => a + p[k], 0); return h1 > 0 && h1 >= other; };
   let lastClickNet = null;
-  let erpN = 0, erpLast = null;
+  // Diagnose: gleiche Leseanfrage -> gleiche Antwort? (Prüfsumme in Leerlauf-Häppchen, nie am Stück)
+  const RH_M = /^(get_tab_content|get_section_detail|get_dqe_enabled|get_exception_request|get_catalog_data|get_list_data|load_dialog|get_tooltip_content)$/;
+  const RH_READ = /^(get_|getData$|getTAA$|getTaa$|upsellStateCheck$|log_kibana$|load_dialog$|new_session$|op=|method=undefined)/;
+  let xhrWSeq = 0;
+  const rh = { q: [], busy: false, prev: new Map(), logged: 0 };
+  function rhQueue(m, body, text, ws) {
+    if (mode === 'off' || rh.q.length >= 20) return;
+    let key;
+    try { key = m + '|' + fnv(String(typeof body === 'string' ? body : '').replace(/(^|&)(sessionId|windowId)=[^&]*/g, '')); } catch (e) { return; }
+    const len = text.length, step = len > 2000000 ? Math.ceil(len / 2000000) : 1;
+    rh.q.push({ m, key, text, len, ws, step, sampled: step > 1, h: 0x811c9dc5, i: 0, t0: now() });
+    if (!rh.busy) { rh.busy = true; RIC(rhStep, { timeout: 5000 }); }
+  }
+  function rhStep(dl) {
+    const job = rh.q[0];
+    if (!job) { rh.busy = false; return; }
+    const s = job.text, st = job.step;
+    let h = job.h, i = job.i;
+    do {
+      const end = Math.min(s.length, i + 8192 * st);
+      for (; i < end; i += st) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    } while (i < s.length && dl.timeRemaining() > 4);
+    job.h = h; job.i = i;
+    if (i >= s.length) { rh.q.shift(); rhDone(job, (h >>> 0).toString(36)); }
+    if (rh.q.length) RIC(rhStep, { timeout: 5000 }); else rh.busy = false;
+  }
+  function rhDone(job, hash) {
+    const p = rh.prev.get(job.key);
+    const same = p ? p.hash === hash && p.len === job.len : null;
+    const wb = p ? job.ws - p.ws : null;
+    rh.prev.set(job.key, { hash, len: job.len, ws: job.ws });
+    if (rh.prev.size > 400) rh.prev.delete(rh.prev.keys().next().value);
+    const R = stats.rhash || (stats.rhash = {});
+    const a = R[job.m] || (R[job.m] = { n: 0, repeat: 0, same: 0, sameNoWrite: 0, diffNoWrite: 0, chars: 0 });
+    a.n++; a.chars += job.len;
+    if (p) { a.repeat++; if (same) a.same++; if (wb === 0) { if (same) a.sameNoWrite++; else a.diffNoWrite++; } }
+    if (rh.logged++ < 60) logEvent({ decision: 'rhash', m: job.m, len: job.len, sampled: job.sampled, repeat: !!p, same, writesBetween: wb, doneAfterMs: r1(now() - job.t0) });
+    job.text = null;
+  }
   const unkSeen = new Set();
   // Diagnose: Schlüsselnamen (keine Werte) einer Anfrage ohne erkennbare Methode
   function unkMethod(m, body) {
@@ -4097,6 +4188,7 @@
             const m = gsdMethod || netMethodOf(n.url, body, n.hdr);
             if (/^op=/.test(m) && typeof body === 'string') unkMethod(m, body);
             const isW = m === 'update_configuration' || m === 'enable_refresh_pricing';
+            const wsBefore = xhrWSeq; if (!RH_READ.test(m)) xhrWSeq++;
             if (isW) { if (!wrInflight) wrSince = now(); wrInflight++; }
             const rec = { m, at: new Date().toISOString().slice(11, 23), sync: n.sync, click, inflight: netInflight, url: (() => { try { return new URL(n.url, W.location.href).href; } catch (e) { return null; } })() };
             netInflight++; if (click) netClickOpen++;
@@ -4115,10 +4207,7 @@
               if (tu && xhr.status === 200 && typeof text === 'string' && text.length < (S2_RX.test(tu) ? 2000000 : 200000) && t4On(tu)) {
                 const c = t4Load(); if (c) { c.e[tu] = text; t4Dirty = true; if (S2_RX.test(tu)) stats.s2Store++; else stats.t4Store++; NATIVE.setTimeout.call(W, t4Save, 2000); }
               }
-              if (m === 'enable_refresh_pricing' && typeof text === 'string' && erpN < 30) {
-                erpN++; const h = fnv(text);
-                logEvent({ decision: 'erp', ms: rec.ms, len: text.length, hash: h, sameAsLast: h === erpLast }); erpLast = h;
-              }
+              if (RH_M.test(m) && xhr.status === 200 && typeof text === 'string' && text.length) rhQueue(m, body, text, wsBefore);
               if (click && act('o1') && !gsdMethod) NATIVE.setTimeout.call(W, o1Clear, 0);
               netRecord(rec);
             };
@@ -4270,8 +4359,15 @@
     if (ia.q.length) { const it = ia.q.shift(); stats.a1Sent = (stats.a1Sent || 0) + 1; try { ia.st.call(it.self, it.param, it.options); } catch (e) { logEvent({ decision: 'a1-error', error: String(e && e.message || e).slice(0, 200) }); } iaBadge(); return; }
     if (ia.pricing && (ia.pricing.force || ia.held.length || !inputActive(1200))) { iaPricingSend(); return; }
     if (ia.held.length && !ia.pricing) {
-      const t = ia.held.shift();
-      NATIVE.setTimeout.call(W, () => { try { if (t.isConnected) { stats.a1Replayed = (stats.a1Replayed || 0) + 1; t.click(); } } catch (e) { /* ignore */ } if (ia.held.length) iaKick(); }, 0);
+      const h = ia.held.shift();
+      NATIVE.setTimeout.call(W, () => {
+        try {
+          const t = heldResolve(h);
+          if (t) { stats.a1Replayed = (stats.a1Replayed || 0) + 1; t.click(); }
+          else { stats.a1Dropped = (stats.a1Dropped || 0) + 1; if (stats.a1Dropped <= 10) logEvent({ decision: 'a1-dropped', target: h.sig, id: h.id, reason: 'Element nach Update nicht mehr gefunden' }); }
+        } catch (e) { /* ignore */ }
+        if (ia.held.length) iaKick();
+      }, 0);
     }
     iaBadge();
   }
@@ -4354,7 +4450,7 @@
     const t = e.target;
     if (!t || !t.closest || t.closest(A1_ALLOW)) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    if (ia.held.indexOf(t) < 0 && ia.held.length < 5) ia.held.push(t);
+    if (!ia.held.some((h) => h.el === t) && ia.held.length < 5) ia.held.push(heldDesc(t));
     stats.a1Held = (stats.a1Held || 0) + 1;
     if (ia.pricing) ia.pricing.force = true;
     iaBadge(); iaKick();
@@ -4450,6 +4546,60 @@
       break;
     }
   }, 1000);
+
+  // ---------------------------------------------------------------------------
+  // 18. Geisterfenster: hängengebliebene Tooltips entfernen (immer aktiv, außer Modus „aus“)
+  //     jQuery UI .ui-tooltip (Übersichtsbaum: tooltipClass overview-tooltip) und OCA .kes-custom-tooltip
+  // ---------------------------------------------------------------------------
+  const ghostUi = W.document.getElementsByClassName('ui-tooltip');
+  const ghostKes = W.document.getElementsByClassName('kes-custom-tooltip');
+  const ghostMark = new WeakSet();
+  const isHov = (el) => { try { return !!el && el.isConnected && el.matches(':hover'); } catch (e) { return false; } };
+  const inOrHov = (el, target) => (target ? !!el && el.isConnected && el.contains(target) : isHov(el));
+  function ghostAnchor(t) {
+    if (!t.id) return null;
+    try { return W.document.querySelector('[aria-describedby~="' + CSS.escape(t.id) + '"]'); } catch (e) { return null; }
+  }
+  function ghostAlive(t, target) {
+    if (inOrHov(t, target)) return true;
+    if (t.classList.contains('ui-tooltip')) return inOrHov(ghostAnchor(t), target);
+    const hs = W.document.querySelectorAll('.hover-element:not(.kes-custom-tooltip)');
+    for (let i = 0; i < hs.length; i++) if (inOrHov(hs[i], target)) return true;
+    return false;
+  }
+  function ghostKill(t, why) {
+    try { if (W.jQuery) W.jQuery(t).stop(true, true).remove(); else t.remove(); } catch (e) { try { t.remove(); } catch (e2) { /* ignore */ } }
+    stats.ghostRemoved = (stats.ghostRemoved || 0) + 1;
+    if (stats.ghostRemoved <= 5) logEvent({ decision: 'ghost-tooltip', why, cls: String(t.className || '').slice(0, 80) });
+  }
+  function ghostSweep(target, why) {
+    if (mode === 'off' || (!ghostUi.length && !ghostKes.length)) return;
+    const list = Array.from(ghostUi).concat(Array.from(ghostKes));
+    for (const t of list) {
+      if (!t.isConnected) continue;
+      if (ghostAlive(t, target)) { ghostMark.delete(t); continue; }
+      if (target || ghostMark.has(t)) ghostKill(t, why); else ghostMark.add(t);
+    }
+  }
+  SI(() => { try { ghostSweep(null, 'nicht unter der Maus'); } catch (e) { /* ignore */ } }, 700);
+  W.addEventListener('pointerdown', (e) => { try { if (e.isTrusted) ghostSweep(e.target, 'Klick woanders'); } catch (x) { /* ignore */ } }, true);
+  // A1: angehaltenen Klick beschreiben, damit er auch nach einem Neuaufbau das richtige Element trifft
+  function heldDesc(t) {
+    const host = t.parentElement ? t.parentElement.closest('[id]') : null;
+    const sel = t.tagName.toLowerCase() + Array.from(t.classList).filter((c) => !/^(hover|active|focus|ui-state-|selected|ocafast)/.test(c)).slice(0, 3).map((c) => '.' + CSS.escape(c)).join('');
+    let idx = -1;
+    if (!t.id && host) { try { idx = Array.prototype.indexOf.call(host.querySelectorAll(sel), t); } catch (e) { idx = -1; } }
+    return { el: t, id: t.id || (host ? host.id : null), self: !!t.id, sel, idx, txt: (t.textContent || '').trim().slice(0, 40), sig: clickSigOf(t) };
+  }
+  function heldResolve(h) {
+    if (h.el.isConnected) return h.el;
+    if (!h.id) return null;
+    const host = W.document.getElementById(h.id);
+    if (!host) return null;
+    if (h.self) return host;
+    if (h.idx < 0) return null;
+    try { const c = host.querySelectorAll(h.sel)[h.idx]; return c && (c.textContent || '').trim().slice(0, 40) === h.txt ? c : null; } catch (e) { return null; }
+  }
 
   // Start: Hooks erst jetzt (alle Deklarationen stehen)
   if (mode !== 'off') installHook(); else { patchStatus = 'aus (Original)'; utilsStatus = 'aus'; }
